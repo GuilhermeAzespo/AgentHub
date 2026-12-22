@@ -1,0 +1,23 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getOrchestrator, runInBackground } from "@/lib/runtime";
+
+export const dynamic = "force-dynamic";
+
+const schema = z.object({
+  decision: z.enum(["APPROVED", "REJECTED"]),
+  note: z.string().max(1000).optional(),
+});
+
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const parsed = schema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "Decisão inválida" }, { status: 400 });
+  try {
+    const result = await getOrchestrator().decideApproval(id, parsed.data.decision, parsed.data.note);
+    if (result.resume) runInBackground(result.mission.id);
+    return NextResponse.json({ status: result.approval.status, missionStatus: result.mission.status, resumed: result.resume });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 409 });
+  }
+}

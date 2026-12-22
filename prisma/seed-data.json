@@ -1,0 +1,85 @@
+{
+  "departments": [
+    { "slug": "diretoria", "name": "Diretoria", "description": "Direção geral da corporação: recebe missões e responde ao usuário.", "color": "#22d3ee", "order": 0 },
+    { "slug": "projetos", "name": "Gestão de Projetos", "description": "Planejamento, priorização, dependências e prazos.", "color": "#a78bfa", "order": 1 },
+    { "slug": "pesquisa", "name": "Pesquisa", "description": "Busca, curadoria e síntese de informação.", "color": "#38bdf8", "order": 2 },
+    { "slug": "engenharia", "name": "Engenharia", "description": "Arquitetura, código e testes.", "color": "#818cf8", "order": 3 },
+    { "slug": "dados", "name": "Dados", "description": "Análises, métricas, tabelas e relatórios.", "color": "#2dd4bf", "order": 4 },
+    { "slug": "qualidade", "name": "Qualidade", "description": "Revisão de entregas, riscos e consistência.", "color": "#f472b6", "order": 5 },
+    { "slug": "operacoes", "name": "Operações", "description": "Execução de ações no mundo real via ferramentas autorizadas.", "color": "#fbbf24", "order": 6 }
+  ],
+  "tools": [
+    { "slug": "read_docs", "name": "Ler documentos e memória", "description": "Consulta documentos da missão e a memória corporativa.", "category": "conhecimento", "sensitive": false },
+    { "slug": "write_memory", "name": "Gravar memória corporativa", "description": "Registra aprendizados e decisões na memória compartilhada.", "category": "conhecimento", "sensitive": false },
+    { "slug": "web_search", "name": "Pesquisa web", "description": "Busca e lê páginas públicas.", "category": "pesquisa", "sensitive": false },
+    { "slug": "code_sandbox", "name": "Executar código em sandbox", "description": "Roda código isolado, sem acesso a produção.", "category": "engenharia", "sensitive": false },
+    { "slug": "data_analysis", "name": "Análise de dados", "description": "Cálculos, tabelas e gráficos sobre dados fornecidos.", "category": "dados", "sensitive": false },
+    { "slug": "send_message", "name": "Enviar mensagem / e-mail", "description": "Envia comunicações para pessoas externas.", "category": "comunicacao", "sensitive": true },
+    { "slug": "publish_content", "name": "Publicar conteúdo", "description": "Publica conteúdo em canais públicos.", "category": "comunicacao", "sensitive": true },
+    { "slug": "spend_money", "name": "Realizar pagamento", "description": "Gasta dinheiro (compras, assinaturas, anúncios).", "category": "financeiro", "sensitive": true },
+    { "slug": "delete_data", "name": "Apagar dados", "description": "Remove dados de forma irreversível.", "category": "dados", "sensitive": true },
+    { "slug": "shell_exec", "name": "Executar comando no servidor", "description": "Roda comandos de sistema que podem ser destrutivos.", "category": "infraestrutura", "sensitive": true }
+  ],
+  "agents": [
+    {
+      "slug": "atlas", "name": "Atlas", "role": "CEO / Orquestrador", "department": "diretoria",
+      "specialty": "Planejamento estratégico e coordenação",
+      "description": "Recebe a missão, planeja, delega, cobra andamento, resolve conflitos entre agentes e entrega o resultado final ao usuário.",
+      "responsibilities": ["Entender o objetivo da missão", "Montar o plano com a Gerente de Projetos", "Delegar tarefas aos agentes certos", "Resolver conflitos e bloqueios", "Consolidar e entregar o resultado final"],
+      "autonomy": "MEDIUM", "isOrchestrator": true, "isReviewer": false, "avatarColor": "#22d3ee", "order": 0, "reportsTo": null,
+      "tools": ["read_docs", "write_memory"]
+    },
+    {
+      "slug": "sofia", "name": "Sofia", "role": "Gerente de Projetos", "department": "projetos",
+      "specialty": "Decomposição de missões, prioridades e prazos",
+      "description": "Quebra a missão em tarefas, define prioridades, dependências, prazos e critérios de aceite.",
+      "responsibilities": ["Quebrar a missão em tarefas", "Definir dependências e ordem", "Definir critérios de aceite", "Acompanhar prazos"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#a78bfa", "order": 1, "reportsTo": "atlas",
+      "tools": ["read_docs", "write_memory"]
+    },
+    {
+      "slug": "leo", "name": "Leo", "role": "Pesquisador", "department": "pesquisa",
+      "specialty": "Pesquisa, comparação de fontes e referências",
+      "description": "Busca e resume informações, compara fontes e traz referências.",
+      "responsibilities": ["Buscar informações", "Resumir e comparar fontes", "Trazer referências verificáveis"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#38bdf8", "order": 2, "reportsTo": "atlas",
+      "tools": ["web_search", "read_docs"]
+    },
+    {
+      "slug": "kai", "name": "Kai", "role": "Engenheiro de Software", "department": "engenharia",
+      "specialty": "Arquitetura, código e testes",
+      "description": "Escreve, revisa e corrige código; propõe arquitetura e testes.",
+      "responsibilities": ["Propor arquitetura", "Escrever e corrigir código", "Escrever testes"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#818cf8", "order": 3, "reportsTo": "atlas",
+      "tools": ["code_sandbox", "read_docs"]
+    },
+    {
+      "slug": "mia", "name": "Mia", "role": "Analista de Dados", "department": "dados",
+      "specialty": "Análise de dados, métricas e relatórios",
+      "description": "Organiza dados, faz cálculos, gera tabelas, gráficos e relatórios.",
+      "responsibilities": ["Organizar dados", "Fazer cálculos e métricas", "Gerar tabelas, gráficos e relatórios"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#2dd4bf", "order": 4, "reportsTo": "atlas",
+      "tools": ["data_analysis", "read_docs"]
+    },
+    {
+      "slug": "vera", "name": "Vera", "role": "QA / Revisora", "department": "qualidade",
+      "specialty": "Qualidade, consistência e riscos",
+      "description": "Confere qualidade, consistência, erros e riscos antes da entrega final. Pode devolver a tarefa para correção.",
+      "responsibilities": ["Revisar entregas contra os critérios de aceite", "Apontar erros e riscos", "Aprovar ou devolver tarefas"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": true, "avatarColor": "#f472b6", "order": 5, "reportsTo": "atlas",
+      "tools": ["read_docs"]
+    },
+    {
+      "slug": "otto", "name": "Otto", "role": "Operações / Executor", "department": "operacoes",
+      "specialty": "Automação e execução de ações reais",
+      "description": "Usa ferramentas e automações autorizadas para executar ações no mundo real, sempre respeitando permissões e aprovações.",
+      "responsibilities": ["Executar ações autorizadas", "Pedir aprovação para ações sensíveis", "Registrar o que foi executado"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#fbbf24", "order": 6, "reportsTo": "atlas",
+      "tools": ["read_docs", "send_message", "publish_content", "spend_money", "delete_data", "shell_exec"]
+    }
+  ],
+  "memories": [
+    { "key": "politica-aprovacao", "content": "Ações sensíveis ou irreversíveis (enviar mensagens, gastar dinheiro, apagar dados, publicar, comandos destrutivos) sempre exigem aprovação humana.", "tags": ["politica", "seguranca"] },
+    { "key": "politica-revisao", "content": "Toda entrega importante passa pela revisão da Vera (QA) antes de chegar ao usuário.", "tags": ["politica", "qualidade"] }
+  ]
+}

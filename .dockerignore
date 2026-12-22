@@ -1,0 +1,35 @@
+# Segredos
+Github
+@Github
+.env
+.env.*
+!.env.example
+
+# Dependências e build locais (a imagem instala/compila do zero)
+node_modules
+.next
+out
+coverage
+*.tsbuildinfo
+
+# Dados locais
+data
+pgdata
+*.db
+*.sqlite
+
+# Testes e documentação não são necessários na imagem
+tests
+vitest.config.ts
+docs
+*.md
+
+# Git / editores / SO
+.git
+.gitignore
+.vscode
+.idea
+.claude
+.DS_Store
+Thumbs.db
+docker-compose.yml

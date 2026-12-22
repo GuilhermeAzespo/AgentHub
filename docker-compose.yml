@@ -1,0 +1,42 @@
+# Ambiente local: aplicação + PostgreSQL.
+#   docker compose up --build
+# App em http://localhost:3000 · health em http://localhost:3000/api/health
+# Credenciais abaixo são APENAS para desenvolvimento local.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agenthub
+      POSTGRES_PASSWORD: agenthub
+      POSTGRES_DB: agenthub
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenthub -d agenthub"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://agenthub:agenthub@db:5432/agenthub?schema=public
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      LLM_PROVIDER: mock
+      MOCK_LATENCY_MS: "600"
+      RUN_SEED: "true"
+      # ANTHROPIC_API_KEY / OPENAI_API_KEY: defina num arquivo .env local, nunca aqui.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+
+volumes:
+  pgdata:

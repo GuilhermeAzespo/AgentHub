@@ -1,0 +1,373 @@
+// AgentHub — modelo de dados da "corporação" de agentes.
+// Banco: PostgreSQL (serviço separado no Easypanel; docker-compose em dev).
+
+generator client {
+  provider      = "prisma-client-js"
+  // "native" para dev; linux-musl-openssl-3.0.x para a imagem node:alpine.
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------
+
+enum AgentStatus {
+  ONLINE
+  WORKING
+  WAITING
+  AWAITING_APPROVAL
+  OFFLINE
+}
+
+/// Autonomia do agente: LOW faz até ferramentas comuns pedirem aprovação.
+enum AutonomyLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+/// Autonomia concedida à missão pelo usuário.
+/// RESTRICTED: o plano precisa ser aprovado antes da execução.
+/// SUPERVISED: o plano roda direto; ações sensíveis continuam exigindo aprovação.
+enum MissionAutonomy {
+  RESTRICTED
+  SUPERVISED
+}
+
+enum MissionStatus {
+  DRAFT
+  PLANNING
+  RUNNING
+  AWAITING_APPROVAL
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  AWAITING_APPROVAL
+  DONE
+  FAILED
+  CANCELLED
+}
+
+enum MessageKind {
+  PLAN
+  DELEGATION
+  PROGRESS
+  RESULT
+  REVIEW
+  SYSTEM
+  FINAL
+}
+
+enum ApprovalKind {
+  PLAN
+  SENSITIVE_ACTION
+  BUDGET
+  ITERATION_LIMIT
+  BLOCKED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum RunKind {
+  PLAN
+  EXECUTE
+  REVIEW
+  CONSOLIDATE
+}
+
+enum RunStatus {
+  SUCCESS
+  FAILED
+  TIMEOUT
+}
+
+enum MemoryScope {
+  CORPORATE
+  MISSION
+  AGENT
+}
+
+// ---------------------------------------------------------------
+// Estrutura da corporação
+// ---------------------------------------------------------------
+
+model Department {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String
+  description String
+  color       String   @default("#22d3ee")
+  order       Int      @default(0)
+  agents      Agent[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Agent {
+  id               String                @id @default(cuid())
+  slug             String                @unique
+  name             String
+  role             String
+  specialty        String
+  description      String
+  responsibilities String[]
+  model            String                @default("mock-1")
+  autonomy         AutonomyLevel         @default(MEDIUM)
+  status           AgentStatus           @default(ONLINE)
+  isOrchestrator   Boolean               @default(false)
+  isReviewer       Boolean               @default(false)
+  avatarColor      String                @default("#22d3ee")
+  order            Int                   @default(0)
+
+  departmentId     String
+  department       Department            @relation(fields: [departmentId], references: [id])
+  reportsToId      String?
+  reportsTo        Agent?                @relation("OrgChart", fields: [reportsToId], references: [id])
+  reports          Agent[]               @relation("OrgChart")
+
+  permissions      AgentToolPermission[]
+  assignedTasks    Task[]                @relation("TaskAssignee")
+  reviewTasks      Task[]                @relation("TaskReviewer")
+  sentMessages     Message[]             @relation("MessageFrom")
+  receivedMessages Message[]             @relation("MessageTo")
+  runs             Run[]
+  memories         Memory[]
+  approvals        Approval[]
+  events           Event[]
+
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+}
+
+model Tool {
+  id          String                @id @default(cuid())
+  slug        String                @unique
+  name        String
+  description String
+  category    String
+  /// Ação sensível/irreversível: sempre exige aprovação humana.
+  sensitive   Boolean               @default(false)
+  /// Nesta versão todas as ferramentas são simuladas.
+  isMock      Boolean               @default(true)
+  permissions AgentToolPermission[]
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+}
+
+model AgentToolPermission {
+  agentId   String
+  toolId    String
+  agent     Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  tool      Tool     @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([agentId, toolId])
+}
+
+// ---------------------------------------------------------------
+// Trabalho
+// ---------------------------------------------------------------
+
+model Mission {
+  id             String          @id @default(cuid())
+  title          String
+  objective      String
+  context        String          @default("")
+  deadline       DateTime?
+  autonomy       MissionAutonomy @default(SUPERVISED)
+  status         MissionStatus   @default(DRAFT)
+
+  // Proteções contra loop infinito / custo descontrolado
+  costLimitUsd   Float           @default(1)
+  tokenLimit     Int             @default(200000)
+  maxIterations  Int             @default(20)
+  iterations     Int             @default(0)
+
+  totalTokens    Int             @default(0)
+  totalCostUsd   Float           @default(0)
+  provider       String          @default("mock")
+  planSummary    String?
+  result         String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+
+  tasks          Task[]
+  messages       Message[]
+  approvals      Approval[]
+  runs           Run[]
+  memories       Memory[]
+  events         Event[]
+
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([status])
+}
+
+model Task {
+  id                 String           @id @default(cuid())
+  missionId          String
+  mission            Mission          @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  key                String
+  title              String
+  description        String
+  acceptanceCriteria String
+  order              Int              @default(0)
+  priority           Int              @default(2)
+  status             TaskStatus       @default(TODO)
+
+  assigneeId         String
+  assignee           Agent            @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  reviewerId         String?
+  reviewer           Agent?           @relation("TaskReviewer", fields: [reviewerId], references: [id])
+
+  /// Ferramenta que a tarefa precisa usar (opcional).
+  toolSlug           String?
+  /// Aprovação humana já concedida para a ação sensível desta tarefa.
+  actionApproved     Boolean          @default(false)
+
+  attempts           Int              @default(0)
+  maxAttempts        Int              @default(3)
+  timeoutMs          Int              @default(60000)
+  output             String?
+  reviewNotes        String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+
+  dependsOn          TaskDependency[] @relation("TaskDependsOn")
+  dependents         TaskDependency[] @relation("TaskDependents")
+  messages           Message[]
+  approvals          Approval[]
+  runs               Run[]
+  events             Event[]
+
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@unique([missionId, key])
+  @@index([status])
+}
+
+model TaskDependency {
+  taskId      String
+  dependsOnId String
+  task        Task   @relation("TaskDependsOn", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOn   Task   @relation("TaskDependents", fields: [dependsOnId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, dependsOnId])
+}
+
+model Message {
+  id          String      @id @default(cuid())
+  missionId   String
+  mission     Mission     @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId      String?
+  task        Task?       @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  fromAgentId String?
+  fromAgent   Agent?      @relation("MessageFrom", fields: [fromAgentId], references: [id])
+  toAgentId   String?
+  toAgent     Agent?      @relation("MessageTo", fields: [toAgentId], references: [id])
+  kind        MessageKind
+  content     String
+  createdAt   DateTime    @default(now())
+
+  @@index([missionId, createdAt])
+}
+
+model Approval {
+  id            String         @id @default(cuid())
+  missionId     String
+  mission       Mission        @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId        String?
+  task          Task?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  requestedById String?
+  requestedBy   Agent?         @relation(fields: [requestedById], references: [id])
+  kind          ApprovalKind
+  status        ApprovalStatus @default(PENDING)
+  title         String
+  reason        String
+  payload       Json?
+  decisionNote  String?
+  decidedAt     DateTime?
+  createdAt     DateTime       @default(now())
+
+  @@index([status])
+}
+
+/// Uma execução (chamada ao provedor de IA) feita por um agente.
+model Run {
+  id           String    @id @default(cuid())
+  missionId    String
+  mission      Mission   @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId       String?
+  task         Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  agentId      String
+  agent        Agent     @relation(fields: [agentId], references: [id])
+  kind         RunKind
+  attempt      Int       @default(1)
+  provider     String
+  model        String
+  isMock       Boolean   @default(false)
+  status       RunStatus
+  inputTokens  Int       @default(0)
+  outputTokens Int       @default(0)
+  costUsd      Float     @default(0)
+  durationMs   Int       @default(0)
+  output       String?
+  error        String?
+  startedAt    DateTime
+  finishedAt   DateTime
+
+  @@index([missionId])
+}
+
+/// Memória/conhecimento compartilhado da corporação.
+model Memory {
+  id        String      @id @default(cuid())
+  scope     MemoryScope @default(CORPORATE)
+  missionId String?
+  mission   Mission?    @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  agentId   String?
+  agent     Agent?      @relation(fields: [agentId], references: [id])
+  key       String
+  content   String
+  tags      String[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([scope])
+}
+
+/// Registro cronológico de tudo que acontece (tela de Logs/atividade).
+model Event {
+  id        String   @id @default(cuid())
+  missionId String?
+  mission   Mission? @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId    String?
+  task      Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  agentId   String?
+  agent     Agent?   @relation(fields: [agentId], references: [id])
+  type      String
+  summary   String
+  data      Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([missionId])
+}

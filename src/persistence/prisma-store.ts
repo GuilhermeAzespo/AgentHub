@@ -1,0 +1,167 @@
+// Implementação do Store sobre PostgreSQL via Prisma.
+import type { Prisma, PrismaClient } from "@prisma/client";
+import type { AgentProfile, ApprovalRecord, MissionRecord, TaskRecord, ToolInfo } from "@/domain/types";
+import type {
+  ApprovalPatch,
+  MissionPatch,
+  NewApproval,
+  NewEvent,
+  NewMemory,
+  NewMessage,
+  NewMissionRecord,
+  NewRun,
+  NewTaskRecord,
+  Store,
+  TaskPatch,
+} from "./store";
+
+const taskInclude = { dependsOn: { select: { dependsOnId: true } } } satisfies Prisma.TaskInclude;
+type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
+
+function toTask(row: TaskRow): TaskRecord {
+  const { dependsOn, createdAt: _c, updatedAt: _u, startedAt: _s, completedAt: _d, ...rest } = row;
+  return { ...rest, dependsOn: dependsOn.map((d) => d.dependsOnId) };
+}
+
+function toMission(row: Prisma.MissionGetPayload<object>): MissionRecord {
+  const { createdAt: _c, updatedAt: _u, ...rest } = row;
+  return rest;
+}
+
+function toApproval(row: Prisma.ApprovalGetPayload<object>): ApprovalRecord {
+  return {
+    id: row.id,
+    missionId: row.missionId,
+    taskId: row.taskId,
+    requestedById: row.requestedById,
+    kind: row.kind,
+    status: row.status,
+    title: row.title,
+    reason: row.reason,
+    payload: (row.payload as Record<string, unknown> | null) ?? null,
+    decisionNote: row.decisionNote,
+  };
+}
+
+const json = (v: Record<string, unknown> | null | undefined) =>
+  v == null ? undefined : (v as Prisma.InputJsonValue);
+
+export class PrismaStore implements Store {
+  constructor(private readonly db: PrismaClient) {}
+
+  async listAgents(): Promise<AgentProfile[]> {
+    const rows = await this.db.agent.findMany({
+      include: { department: true, permissions: { include: { tool: true } } },
+      orderBy: { order: "asc" },
+    });
+    return rows.map((a) => ({
+      id: a.id,
+      slug: a.slug,
+      name: a.name,
+      role: a.role,
+      specialty: a.specialty,
+      description: a.description,
+      responsibilities: a.responsibilities,
+      model: a.model,
+      autonomy: a.autonomy,
+      status: a.status,
+      isOrchestrator: a.isOrchestrator,
+      isReviewer: a.isReviewer,
+      departmentSlug: a.department.slug,
+      tools: a.permissions.map((p) => p.tool.slug),
+    }));
+  }
+
+  async listTools(): Promise<ToolInfo[]> {
+    const rows = await this.db.tool.findMany();
+    return rows.map(({ slug, name, description, category, sensitive, isMock }) => ({
+      slug,
+      name,
+      description,
+      category,
+      sensitive,
+      isMock,
+    }));
+  }
+
+  async setAgentStatus(agentId: string, status: AgentProfile["status"]) {
+    await this.db.agent.update({ where: { id: agentId }, data: { status } });
+  }
+
+  async createMission(input: NewMissionRecord) {
+    return toMission(await this.db.mission.create({ data: input }));
+  }
+  async getMission(id: string) {
+    const row = await this.db.mission.findUnique({ where: { id } });
+    return row ? toMission(row) : null;
+  }
+  async updateMission(id: string, patch: MissionPatch) {
+    return toMission(await this.db.mission.update({ where: { id }, data: patch }));
+  }
+  async addMissionUsage(id: string, tokens: number, costUsd: number) {
+    await this.db.mission.update({
+      where: { id },
+      data: { totalTokens: { increment: tokens }, totalCostUsd: { increment: costUsd } },
+    });
+  }
+
+  async createTasks(missionId: string, tasks: NewTaskRecord[]) {
+    return this.db.$transaction(async (tx) => {
+      const idByKey = new Map<string, string>();
+      for (const t of tasks) {
+        const { dependsOnKeys: _d, ...data } = t;
+        const row = await tx.task.create({ data: { ...data, missionId } });
+        idByKey.set(t.key, row.id);
+      }
+      const deps = tasks.flatMap((t) =>
+        t.dependsOnKeys.map((k) => ({ taskId: idByKey.get(t.key)!, dependsOnId: idByKey.get(k)! })),
+      );
+      if (deps.length) await tx.taskDependency.createMany({ data: deps });
+      const rows = await tx.task.findMany({ where: { missionId }, include: taskInclude, orderBy: { order: "asc" } });
+      return rows.map(toTask);
+    });
+  }
+  async listTasks(missionId: string) {
+    const rows = await this.db.task.findMany({ where: { missionId }, include: taskInclude, orderBy: { order: "asc" } });
+    return rows.map(toTask);
+  }
+  async getTask(id: string) {
+    const row = await this.db.task.findUnique({ where: { id }, include: taskInclude });
+    return row ? toTask(row) : null;
+  }
+  async updateTask(id: string, patch: TaskPatch) {
+    const extra: Prisma.TaskUncheckedUpdateInput = {};
+    if (patch.status === "IN_PROGRESS") extra.startedAt = new Date();
+    if (patch.status === "DONE") extra.completedAt = new Date();
+    const row = await this.db.task.update({ where: { id }, data: { ...patch, ...extra }, include: taskInclude });
+    return toTask(row);
+  }
+
+  async addMessage(m: NewMessage) {
+    await this.db.message.create({ data: m });
+  }
+  async addRun(r: NewRun) {
+    await this.db.run.create({ data: r });
+  }
+  async addEvent(e: NewEvent) {
+    await this.db.event.create({ data: { ...e, data: json(e.data) } });
+  }
+  async addMemory(m: NewMemory) {
+    await this.db.memory.create({ data: { ...m, tags: m.tags ?? [] } });
+  }
+
+  async createApproval(a: NewApproval) {
+    return toApproval(await this.db.approval.create({ data: { ...a, payload: json(a.payload) } }));
+  }
+  async getApproval(id: string) {
+    const row = await this.db.approval.findUnique({ where: { id } });
+    return row ? toApproval(row) : null;
+  }
+  async listApprovals(filter: { missionId?: string; status?: ApprovalRecord["status"] }) {
+    const rows = await this.db.approval.findMany({ where: filter, orderBy: { createdAt: "asc" } });
+    return rows.map(toApproval);
+  }
+  async updateApproval(id: string, patch: ApprovalPatch) {
+    return toApproval(await this.db.approval.update({ where: { id }, data: patch }));
+  }
+}

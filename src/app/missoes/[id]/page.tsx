@@ -1,0 +1,244 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { getMissionDetail } from "@/lib/queries";
+import { isMissionRunning } from "@/orchestrator/engine";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { ApprovalActions, MissionActions } from "@/components/Actions";
+import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/components/MissionBits";
+import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateTime, money, timeOnly } from "@/components/ui";
+import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
+
+export const dynamic = "force-dynamic";
+
+const messageKindLabel: Record<string, string> = {
+  PLAN: "Plano",
+  DELEGATION: "Delegação",
+  PROGRESS: "Progresso",
+  RESULT: "Entrega",
+  REVIEW: "Revisão",
+  SYSTEM: "Sistema",
+  FINAL: "Resultado final",
+};
+
+export default async function MissionDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const m = await getMissionDetail(id);
+  if (!m) notFound();
+
+  const running = isMissionRunning(m.id);
+  const live = running || LIVE_STATUSES.includes(m.status);
+  const isMock = m.runs.some((r) => r.isMock) || m.provider === "mock";
+  const terminal = ["COMPLETED", "FAILED", "CANCELLED"].includes(m.status);
+  const pending = m.approvals.filter((a) => a.status === "PENDING");
+  const canRun = !terminal && !running && pending.length === 0;
+  const costPct = Math.min(100, (m.totalCostUsd / m.costLimitUsd) * 100);
+
+  return (
+    <>
+      <div className="mb-3 text-xs text-slate-500">
+        <Link href="/missoes" className="hover:text-slate-300">Missões</Link> / {m.title}
+      </div>
+      <PageHeader
+        title={m.title}
+        subtitle={m.objective}
+        actions={
+          <>
+            <AutoRefresh active={live} />
+            <MissionActions
+              missionId={m.id}
+              canRun={canRun}
+              canCancel={!terminal}
+              runLabel={m.status === "DRAFT" ? "Iniciar missão" : "Retomar"}
+            />
+          </>
+        }
+      />
+
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card>
+          <div className="label">Status</div>
+          <div className="mt-3 flex items-center gap-2">
+            <MissionStatusBadge status={m.status} />
+            {isMock && <MockBadge />}
+          </div>
+          <div className="mt-3 text-xs text-slate-500">Provedor: {m.provider}</div>
+        </Card>
+        <Card>
+          <div className="label">Progresso</div>
+          <div className="mt-4">
+            <Progress tasks={m.tasks} />
+          </div>
+          <div className="mt-3 text-xs text-slate-500">
+            Iterações {m.iterations}/{m.maxIterations}
+          </div>
+        </Card>
+        <Card>
+          <div className="label">Custo {isMock && "(simulado)"}</div>
+          <div className="mt-2 font-display text-2xl font-bold text-white">{money(m.totalCostUsd)}</div>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+            <div className={`h-full ${costPct >= 100 ? "bg-rose-400" : "bg-cyan-400"}`} style={{ width: `${costPct}%` }} />
+          </div>
+          <div className="mt-2 text-xs text-slate-500">
+            limite {money(m.costLimitUsd)} · {m.totalTokens.toLocaleString("pt-BR")} tokens
+          </div>
+        </Card>
+        <Card>
+          <div className="label">Prazo e autonomia</div>
+          <div className="mt-3 text-sm text-white">{m.deadline ? dateTime(m.deadline) : "Sem prazo"}</div>
+          <div className="mt-2 text-xs text-slate-500">{missionAutonomyLabel[m.autonomy]}</div>
+        </Card>
+      </div>
+
+      {pending.length > 0 && (
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
+          {pending.map((a) => (
+            <div key={a.id} className="card card-pad border-amber-400/30 bg-amber-400/[0.04]">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                {approvalKindLabel[a.kind]} · aguardando você
+              </div>
+              <div className="mt-2 font-semibold text-white">{a.title}</div>
+              <p className="mt-1 text-sm text-slate-400">{a.reason}</p>
+              <ApprovalActions approvalId={a.id} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {m.result && (
+        <Card className="mt-6 border-emerald-400/20">
+          <SectionTitle action={isMock ? <MockBadge /> : undefined}>Resultado final</SectionTitle>
+          <div className="prose-result">{m.result}</div>
+        </Card>
+      )}
+
+      <div className="mt-6 grid gap-6 xl:grid-cols-5">
+        <Card className="xl:col-span-3">
+          <SectionTitle>Plano e tarefas</SectionTitle>
+          {m.planSummary && <p className="mb-4 rounded-xl bg-white/[0.03] p-3 text-sm text-slate-300">{m.planSummary}</p>}
+          {m.tasks.length === 0 ? (
+            <p className="text-sm text-slate-500">{m.status === "DRAFT" ? "Missão ainda não iniciada." : "Gerando plano..."}</p>
+          ) : (
+            <ul className="grid gap-3">
+              {m.tasks.map((t) => (
+                <li key={t.id} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-slate-400">{t.key}</span>
+                      <span className="font-medium text-white">{t.title}</span>
+                    </div>
+                    <TaskStatusBadge status={t.status} />
+                  </div>
+                  <p className="mt-2 text-sm text-slate-400">{t.description}</p>
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
+                    <span className="flex items-center gap-1.5">
+                      <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={18} />
+                      {t.assignee.name}
+                    </span>
+                    {t.reviewer && <span>revisão: {t.reviewer.name}</span>}
+                    {t.toolSlug && <Badge>{t.toolSlug}</Badge>}
+                    <span>
+                      depende de: {t.dependsOn.length ? t.dependsOn.map((d) => d.dependsOn.key).join(", ") : "—"}
+                    </span>
+                    <span>tentativas {t.attempts}/{t.maxAttempts}</span>
+                  </div>
+                  <div className="mt-2 text-xs text-slate-500">
+                    <span className="text-slate-400">Critério de aceite:</span> {t.acceptanceCriteria}
+                  </div>
+                  {t.reviewNotes && t.status !== "DONE" && (
+                    <div className="mt-2 rounded-lg bg-rose-500/[0.07] px-3 py-2 text-xs text-rose-200">{t.reviewNotes}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <SectionTitle>Linha do tempo</SectionTitle>
+          <ol className="relative grid gap-4 border-l border-white/[0.08] pl-4">
+            {m.events.map((e) => (
+              <li key={e.id} className="relative">
+                <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-gradient-to-br from-cyan-400 to-violet-400" />
+                <div className="text-[11px] tabular-nums text-slate-500">{timeOnly(e.createdAt)}</div>
+                <div className="text-sm text-slate-300">{e.summary}</div>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      </div>
+
+      <div className="mt-6 grid gap-6 xl:grid-cols-5">
+        <Card className="xl:col-span-3">
+          <SectionTitle>Mensagens entre agentes</SectionTitle>
+          <ul className="grid max-h-[640px] gap-3 overflow-y-auto pr-1">
+            {m.messages.map((msg) => (
+              <li key={msg.id} className="flex gap-3">
+                {msg.fromAgent ? (
+                  <Avatar name={msg.fromAgent.name} color={msg.fromAgent.avatarColor} size={30} />
+                ) : (
+                  <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-xs text-slate-400">⚙</div>
+                )}
+                <div className="min-w-0 flex-1 rounded-xl bg-white/[0.03] px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-white">{msg.fromAgent?.name ?? "Sistema"}</span>
+                    {msg.toAgent && <span className="text-slate-500">→ {msg.toAgent.name}</span>}
+                    <Badge>{messageKindLabel[msg.kind]}</Badge>
+                    <span className="ml-auto tabular-nums text-slate-600">{timeOnly(msg.createdAt)}</span>
+                  </div>
+                  <div className="prose-result mt-1 text-[13px]">{msg.content}</div>
+                </div>
+              </li>
+            ))}
+            {m.messages.length === 0 && <li className="text-sm text-slate-500">Sem mensagens ainda.</li>}
+          </ul>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <SectionTitle>Execuções e custos</SectionTitle>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-slate-500">
+                <tr>
+                  <th className="pb-2 font-medium">Agente</th>
+                  <th className="pb-2 font-medium">Tipo</th>
+                  <th className="pb-2 font-medium">Status</th>
+                  <th className="pb-2 text-right font-medium">Tokens</th>
+                  <th className="pb-2 text-right font-medium">Custo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.04] text-slate-300">
+                {m.runs.map((r) => (
+                  <tr key={r.id}>
+                    <td className="py-1.5">{r.agent.name}</td>
+                    <td className="py-1.5">
+                      {r.kind.toLowerCase()} #{r.attempt}
+                    </td>
+                    <td className={`py-1.5 ${r.status === "SUCCESS" ? "text-emerald-300" : "text-rose-300"}`}>{r.status.toLowerCase()}</td>
+                    <td className="py-1.5 text-right tabular-nums">{(r.inputTokens + r.outputTokens).toLocaleString("pt-BR")}</td>
+                    <td className="py-1.5 text-right tabular-nums">{money(r.costUsd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {m.runs.length === 0 && <p className="text-sm text-slate-500">Nenhuma execução ainda.</p>}
+          </div>
+          {m.approvals.some((a) => a.status !== "PENDING") && (
+            <>
+              <div className="label mb-2 mt-6">Decisões tomadas</div>
+              <ul className="grid gap-2 text-xs">
+                {m.approvals
+                  .filter((a) => a.status !== "PENDING")
+                  .map((a) => (
+                    <li key={a.id} className="flex justify-between gap-2 text-slate-400">
+                      <span className="truncate">{a.title}</span>
+                      <span className={a.status === "APPROVED" ? "text-emerald-300" : "text-rose-300"}>{approvalStatusLabel[a.status]}</span>
+                    </li>
+                  ))}
+              </ul>
+            </>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
