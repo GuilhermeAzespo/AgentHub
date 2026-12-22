@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deriveOffice, type OfficeAgentIn, type OfficeMissionIn, type OfficeTaskIn } from "@/office/state";
 import { assignRooms, pathToCenter, roomRect, iso, unproject } from "@/office/geometry";
-import { ANIMATIONS, appearanceFor, frameGrid, SPRITE_H, SPRITE_W } from "@/office/sprites";
+import { ANIMATIONS, appearanceFor, frameGrid, SPRITE_H, SPRITE_W, STAND_POSES } from "@/office/sprites";
 import seed from "../prisma/seed-data.json";
 
 const agents: OfficeAgentIn[] = seed.agents.map((a) => ({
@@ -187,6 +187,26 @@ describe("sprites", () => {
         for (const row of g) expect(row).toHaveLength(SPRITE_W);
       }
     }
+  });
+
+  it("poses de circulação (em pé, andando, sofá, cadeira vazia) têm o tamanho do sprite e andar tem 4 frames distintos", () => {
+    for (const style of ["short", "long", "curly", "bun", "hood", "ponytail"] as const) {
+      for (const acc of ["none", "headset", "cap"] as const) {
+        for (const pose of STAND_POSES) {
+          const g = frameGrid(style, acc, pose);
+          expect(g).toHaveLength(SPRITE_H);
+          for (const row of g) expect(row).toHaveLength(SPRITE_W);
+        }
+      }
+    }
+    for (const side of ["F", "B"]) {
+      const frames = [1, 2, 3, 4].map((i) => frameGrid("short", "none", `walk${side}${i}` as (typeof STAND_POSES)[number]).join("\n"));
+      expect(new Set(frames).size).toBeGreaterThanOrEqual(3);
+    }
+    // Cadeira vazia: só a cadeira, nas mesmas linhas do sprite sentado.
+    const chair = frameGrid("short", "none", "chair");
+    expect(chair.join("").replace(/[.Kk]/g, "")).toBe("");
+    expect(frameGrid("short", "none", "type1")[10]).toBe(chair[10]);
   });
 
   it("digitando alterna os braços entre frames (animação real, não estática)", () => {

@@ -97,7 +97,61 @@ const TORSO: Grid = [
   "............",
 ];
 
-export type Pose = "type1" | "type2" | "type3" | "type4" | "idle1" | "idle2" | "cheer1" | "cheer2" | "alert" | "slump" | "review1" | "review2";
+/** Poses sentado na própria mesa (de costas, com a cadeira). */
+export type SeatPose = "type1" | "type2" | "type3" | "type4" | "idle1" | "idle2" | "cheer1" | "cheer2" | "alert" | "slump" | "review1" | "review2";
+/** Poses fora da cadeira (em pé, andando, sofá). Base virada para a direita; o espelho dá a esquerda. */
+export type StandPose =
+  | "standF"
+  | "standB"
+  | "walkF1"
+  | "walkF2"
+  | "walkF3"
+  | "walkF4"
+  | "walkB1"
+  | "walkB2"
+  | "walkB3"
+  | "walkB4"
+  | "drink1"
+  | "drink2"
+  | "read"
+  | "stretch1"
+  | "stretch2"
+  | "water1"
+  | "water2"
+  | "talk1"
+  | "talk2"
+  | "sit1"
+  | "sit2"
+  | "sitRead"
+  | "yawn"
+  | "chair";
+export type Pose = SeatPose | StandPose;
+export const STAND_POSES: StandPose[] = [
+  "standF",
+  "standB",
+  "walkF1",
+  "walkF2",
+  "walkF3",
+  "walkF4",
+  "walkB1",
+  "walkB2",
+  "walkB3",
+  "walkB4",
+  "drink1",
+  "drink2",
+  "read",
+  "stretch1",
+  "stretch2",
+  "water1",
+  "water2",
+  "talk1",
+  "talk2",
+  "sit1",
+  "sit2",
+  "sitRead",
+  "yawn",
+  "chair",
+];
 
 /** Sequências de frames por estado visual. */
 export const ANIMATIONS: Record<string, Pose[]> = {
@@ -112,8 +166,172 @@ export const ANIMATIONS: Record<string, Pose[]> = {
   offline: ["slump"],
 };
 
-/** Monta o grid de um frame: cabeça + tronco + braços/props por pose. */
+/** Monta o grid de um frame (sentado ou fora da cadeira). */
 function compose(style: HairStyle, accessory: Accessory, pose: Pose): Grid {
+  return (STAND_POSES as string[]).includes(pose) ? composeStand(style, accessory, pose as StandPose) : composeSeat(style, accessory, pose as SeatPose);
+}
+
+// ---------- fora da cadeira (em pé, andando, sofá) ----------
+
+/** Cabeça de frente: o rosto aparece no lugar do cabelo (olhos virados para a direita). */
+function headFront(style: HairStyle): Grid {
+  const g = HEADS[style].map((r) => r.split(""));
+  for (let x = 4; x <= 7; x++) g[3][x] = "S";
+  g[4][4] = "S";
+  g[4][5] = "E";
+  g[4][6] = "S";
+  g[4][7] = "E";
+  if (style === "ponytail") {
+    g[5][5] = "S";
+    g[5][6] = "S";
+  }
+  return g.map((r) => r.join(""));
+}
+
+const BODY_STAND: Grid = [
+  "...cCCCCc...",
+  "..cCCCCCCc..",
+  "..CCCCCCCC..",
+  "..CCCCCCCC..",
+  "..SCCCCCCS..",
+  "...PPPPPP...",
+];
+const LEGS: Record<"stand" | "stride" | "liftL" | "liftR", Grid> = {
+  stand: ["...PP..PP...", "...PP..PP...", "...PP..PP...", "...BB..BB..."],
+  stride: ["...PP..PP...", "..PP....PP..", "..PP....PP..", "..BB....BB.."],
+  liftL: ["...PP..PP...", "...PP..PP...", "...BB..PP...", ".......BB..."],
+  liftR: ["...PP..PP...", "...PP..PP...", "...PP..BB...", "...BB......."],
+};
+
+function composeStand(style: HairStyle, accessory: Accessory, pose: StandPose): Grid {
+  const g: string[][] = Array.from({ length: SPRITE_H }, () => Array(SPRITE_W).fill("."));
+  const set = (x: number, y: number, ch: string) => {
+    if (y >= 0 && y < SPRITE_H && x >= 0 && x < SPRITE_W) g[y][x] = ch;
+  };
+  const put = (rows: Grid, top: number) =>
+    rows.forEach((row, i) => {
+      for (let x = 0; x < row.length; x++) if (row[x] !== ".") set(x, top + i, row[x]);
+    });
+
+  if (pose === "chair") {
+    // Cadeira vazia, no mesmo lugar em que aparece no sprite sentado.
+    put(TORSO.slice(4, 10), 10);
+    return g.map((r) => r.join(""));
+  }
+
+  const back = pose === "standB" || pose.startsWith("walkB");
+  const sitting = pose === "sit1" || pose === "sit2" || pose === "sitRead";
+  const headTop = sitting ? 5 : 2;
+  put(back ? HEADS[style] : headFront(style), headTop);
+  // Cabelo comprido / rabo de cavalo / acessórios (mesmas regras do sentado).
+  if (style === "long") {
+    set(3, headTop + 6, "H");
+    set(8, headTop + 6, "H");
+  }
+  if (style === "ponytail" && back) {
+    set(6, headTop + 6, "H");
+    set(6, headTop + 7, "h");
+  }
+  if (accessory === "headset") {
+    for (const [x, y] of [[3, 2], [4, 1], [5, 1], [6, 1], [7, 1], [8, 2], [2, 3], [9, 3]]) set(x, headTop + y, "A");
+  } else if (accessory === "cap") {
+    for (let x = 3; x <= 8; x++) set(x, headTop + 1, "A");
+    for (let x = 3; x <= 9; x++) set(x, headTop + 2, "A");
+  }
+
+  if (sitting) {
+    // Sentado no sofá/banco, de frente, pernas para a frente-direita.
+    put(["...cCCCCc...", "..cCCCCCCc..", "..SCCCCCCS..", "...PPPPPPPP.", "...PPPPPPPP.", "........PP..", "........BB.."], 11);
+    if (pose === "sit2") set(9, 13, "C"); // respira/ajeita a mão
+    if (pose === "sitRead") {
+      put(["....AWWA....", "...SAWWAS..."], 12);
+      set(2, 13, "C");
+      set(9, 13, "C");
+    }
+    return g.map((r) => r.join(""));
+  }
+
+  put(BODY_STAND, 8);
+  const legKind: keyof typeof LEGS =
+    pose === "walkF1" || pose === "walkF3" || pose === "walkB1" || pose === "walkB3"
+      ? "stride"
+      : pose === "walkF2" || pose === "walkB2"
+        ? "liftL"
+        : pose === "walkF4" || pose === "walkB4"
+          ? "liftR"
+          : "stand";
+  put(LEGS[legKind], 14);
+  const noHands = () => {
+    set(2, 12, "C");
+    set(9, 12, "C");
+  };
+  switch (pose) {
+    case "walkF2":
+    case "walkB2":
+      // balanço dos braços
+      set(2, 12, "C");
+      set(2, 13, "S");
+      break;
+    case "walkF4":
+    case "walkB4":
+      set(9, 12, "C");
+      set(9, 13, "S");
+      break;
+    case "drink1":
+      // caneca na boca
+      set(9, 12, "C");
+      put(["........MM..", "........MMS."], 7);
+      break;
+    case "drink2":
+      // caneca na altura da mão
+      put([".........MM.", ".........MS."], 11);
+      break;
+    case "read":
+      noHands();
+      put(["....AWWA....", "...SAWWAS..."], 10);
+      break;
+    case "stretch1":
+      // braços para cima (também é a comemoração)
+      noHands();
+      set(1, 1, "S");
+      set(10, 1, "S");
+      for (let y = 2; y <= 8; y++) {
+        set(1, y, "c");
+        set(10, y, "c");
+      }
+      set(2, 8, "c");
+      set(9, 8, "c");
+      break;
+    case "stretch2":
+      noHands();
+      put(["S.c......c.S"], 9);
+      set(1, 9, "c");
+      set(10, 9, "c");
+      break;
+    case "water1":
+      put([".........SG.", ".........GGG"], 12);
+      break;
+    case "water2":
+      put([".........SGG", ".........GG.", "...........D", "............", "...........D"], 12);
+      break;
+    case "talk1":
+      set(9, 12, "C");
+      set(10, 10, "S");
+      break;
+    case "yawn":
+      set(5, 6, "s");
+      set(7, 6, "s");
+      set(6, 7, "E");
+      set(9, 12, "C");
+      set(8, 7, "S");
+      break;
+  }
+  return g.map((r) => r.join(""));
+}
+
+// ---------- sentado na própria mesa ----------
+
+function composeSeat(style: HairStyle, accessory: Accessory, pose: SeatPose): Grid {
   const head = HEADS[style].map((r) => r.split(""));
   const torso = TORSO.map((r) => r.split(""));
   const g: string[][] = [...head, ...torso];
@@ -297,6 +515,11 @@ function paletteFor(a: Appearance): Record<string, string> {
     m: "#7c4a2a",
     W: "#f8fafc",
     X: "#fbbf24",
+    P: "#222b4d", // calça
+    B: "#0b0f1a", // sapato
+    E: "#0b1020", // olhos/boca
+    G: "#5f7a8a", // regador
+    D: "#38bdf8", // gota d'água
   };
 }
 
@@ -306,12 +529,13 @@ function paletteFor(a: Appearance): Record<string, string> {
  */
 export function buildSpriteSheet(appearance: Appearance): {
   canvas: HTMLCanvasElement;
-  draw: (ctx: CanvasRenderingContext2D, pose: Pose, x: number, y: number) => void;
+  /** `flip` espelha o frame (pose virada para a esquerda). */
+  draw: (ctx: CanvasRenderingContext2D, pose: Pose, x: number, y: number, flip?: boolean) => void;
 } {
-  const poses = Object.keys(POSE_INDEX) as Pose[];
+  const poses = ALL_POSES;
   const canvas = document.createElement("canvas");
   canvas.width = SPRITE_W * poses.length;
-  canvas.height = SPRITE_H;
+  canvas.height = SPRITE_H * 2; // linha de baixo: frames espelhados
   const ctx = canvas.getContext("2d")!;
   const pal = paletteFor(appearance);
   poses.forEach((pose, i) => {
@@ -322,30 +546,30 @@ export function buildSpriteSheet(appearance: Appearance): {
         if (ch === "." || !pal[ch]) continue;
         ctx.fillStyle = pal[ch];
         ctx.fillRect(i * SPRITE_W + x, y, 1, 1);
+        ctx.fillRect(i * SPRITE_W + (SPRITE_W - 1 - x), SPRITE_H + y, 1, 1);
       }
     });
   });
   return {
     canvas,
-    draw: (target, pose, x, y) =>
-      target.drawImage(canvas, POSE_INDEX[pose] * SPRITE_W, 0, SPRITE_W, SPRITE_H, Math.round(x), Math.round(y), SPRITE_W, SPRITE_H),
+    draw: (target, pose, x, y, flip = false) =>
+      target.drawImage(
+        canvas,
+        POSE_INDEX[pose] * SPRITE_W,
+        flip ? SPRITE_H : 0,
+        SPRITE_W,
+        SPRITE_H,
+        Math.round(x),
+        Math.round(y),
+        SPRITE_W,
+        SPRITE_H,
+      ),
   };
 }
 
-const POSE_INDEX: Record<Pose, number> = {
-  type1: 0,
-  type2: 1,
-  type3: 2,
-  type4: 3,
-  idle1: 4,
-  idle2: 5,
-  cheer1: 6,
-  cheer2: 7,
-  alert: 8,
-  slump: 9,
-  review1: 10,
-  review2: 11,
-};
+const SEAT_POSES: SeatPose[] = ["type1", "type2", "type3", "type4", "idle1", "idle2", "cheer1", "cheer2", "alert", "slump", "review1", "review2"];
+const ALL_POSES: Pose[] = [...SEAT_POSES, ...STAND_POSES];
+const POSE_INDEX = Object.fromEntries(ALL_POSES.map((p, i) => [p, i])) as Record<Pose, number>;
 
 /** Usado nos testes: grid de texto de um frame. */
 export function frameGrid(style: HairStyle, accessory: Accessory, pose: Pose): string[] {

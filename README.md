@@ -170,6 +170,12 @@ A transição é **contínua**: [src/office/daycycle.ts](src/office/daycycle.ts)
 
 Com o parâmetro, o relógio mostra a marca **hora simulada**. Ele só muda o visual daquela aba (não grava nada) e funciona também em produção. Sem o parâmetro, vale sempre o relógio real.
 
+**Personagens circulando:** quem está ocioso levanta depois de um tempo e vai ao café, ao sofá, ao jardim, à estante, ao quadro, às plantas, à borda da plataforma ("janela") ou conversa com um colega; cada um tem preferências (Kai vive no café, Leo na estante, Otto nas plantas, Atlas faz a ronda). Quem trabalha nunca sai da cadeira; ao chegar uma tarefa, quem está fora volta andando (apressado), senta e digita. Aguardando aprovação ou com erro: em pé ao lado da própria mesa, com o alerta. À noite a circulação cai bastante. Tudo isso é **só visual**: derivado do status real, nada é salvo e nada altera tarefas. Com `prefers-reduced-motion`, todos ficam sentados.
+
+- Ajustar tempos e preferências: [src/office/life-config.ts](src/office/life-config.ts) (`PERSONALITY`, `PHASE_RHYTHM`, `ACTIVITY_DURATION`, `WALK_SPEED`, `CALLED_BACK_PACE`).
+- Ajustar móveis, colisão e destinos: [src/office/scene-config.ts](src/office/scene-config.ts) (as mesmas caixas servem para colisão e desenho).
+- Ver a grade de caminhada: `/escritorio?grade=1` (vermelho = bloqueado; âmbar = trecho escondido atrás de parede, evitado nas rotas).
+
 Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática (sem nuvens nem estrelas piscando), mas a fase do dia continua correta. Balões e plaquinhas são posicionados por uma função pura ([src/office/labels.ts](src/office/labels.ts)) que evita sobreposição entre eles, sobre os personagens e sobre as mesas (testado nas escalas 2×, 3× e 4×). Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULAÇÃO**.
 
 ## Entrega de código

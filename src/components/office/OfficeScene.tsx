@@ -7,9 +7,11 @@ import type { OfficeSnapshot } from "@/lib/office-data";
 import { lightAt } from "@/office/daycycle";
 import { assignRooms, SCENE_H, SCENE_W, unproject, insideRect } from "@/office/geometry";
 import { bubbleSize, layoutLabels, plaqueSize, showsBubble, type Rect } from "@/office/labels";
+import { OfficeLife, type ActorView } from "@/office/life";
 import { OfficeRenderer, type SceneAgent } from "@/office/render";
 import { appearanceFor } from "@/office/sprites";
-import { subscribeTicker, usePrefersReducedMotion } from "./ticker";
+import type { Visual } from "@/office/state";
+import { subscribeFrame, usePrefersReducedMotion } from "./ticker";
 import { VISUAL_LABEL, VISUAL_TONE } from "./visual-labels";
 
 export function OfficeScene({
@@ -72,6 +74,82 @@ export function OfficeScene({
   const lightRef = useRef(light);
   lightRef.current = light;
 
+  // Circulação dos personagens: só visual, derivada do status (nada é salvo nem
+  // altera tarefas). Recriada só quando a equipe/planta muda.
+  const life = useMemo(
+    () =>
+      new OfficeLife({
+        rooms: layout.rooms,
+        freeCells: layout.freeCells,
+        agents: snapshot.agents.map((a) => ({
+          id: a.id,
+          slug: a.slug,
+          departmentSlug: a.department.slug,
+          isOrchestrator: a.isOrchestrator,
+          isReviewer: a.isReviewer,
+        })),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layout],
+  );
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+  const actorsNow = (): Map<string, ActorView> | null => (reducedRef.current ? null : new Map(life.views().map((v) => [v.id, v])));
+
+  // Plaquinhas seguem quem está andando (transform direto no DOM, sem re-render do React).
+  const plaqueEls = useRef(new Map<string, HTMLDivElement>());
+  const plaqueOffset = useRef(new Map<string, { x: number; y: number }>());
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const followPlaques = (snapInstant = false) => {
+    const r = rendererRef.current;
+    if (!r) return;
+    const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
+    const s = scaleRef.current;
+    const moved: { id: string; el: HTMLDivElement; tx: number; ty: number }[] = [];
+    for (const room of layout.rooms) {
+      const el = plaqueEls.current.get(room.agentId);
+      if (!el) continue;
+      const a = r.anchors.get(room.agentId);
+      // Em pé/andando: a plaquinha vai logo acima da cabeça (acima do ícone da pausa).
+      const tx = a && !a.seated ? Math.round(a.x * s - el.offsetWidth / 2 - el.offsetLeft) : 0;
+      const ty = a && !a.seated ? Math.round((a.y - 11) * s - el.offsetHeight - el.offsetTop) : 0;
+      if (tx === 0 && ty === 0) {
+        placed.push({ x0: el.offsetLeft, y0: el.offsetTop, x1: el.offsetLeft + el.offsetWidth, y1: el.offsetTop + el.offsetHeight });
+      }
+      moved.push({ id: room.agentId, el, tx, ty });
+    }
+    for (const m of moved) {
+      let { tx, ty } = m;
+      if (tx !== 0 || ty !== 0) {
+        // Empilha se encostar em outra plaquinha (até 3 degraus para cima).
+        const w = m.el.offsetWidth;
+        const h = m.el.offsetHeight;
+        for (let k = 0; k < 3; k++) {
+          const box = { x0: m.el.offsetLeft + tx, y0: m.el.offsetTop + ty, x1: m.el.offsetLeft + tx + w, y1: m.el.offsetTop + ty + h };
+          if (!placed.some((p) => p.x0 < box.x1 && box.x0 < p.x1 && p.y0 < box.y1 && box.y0 < p.y1)) break;
+          ty -= h + 2;
+        }
+        placed.push({ x0: m.el.offsetLeft + tx, y0: m.el.offsetTop + ty, x1: m.el.offsetLeft + tx + w, y1: m.el.offsetTop + ty + h });
+      }
+      const cur = plaqueOffset.current.get(m.id) ?? { x: 0, y: 0 };
+      const k = snapInstant ? 1 : 0.35;
+      const next = { x: cur.x + (tx - cur.x) * k, y: cur.y + (ty - cur.y) * k };
+      if (Math.abs(next.x - tx) < 0.5) next.x = tx;
+      if (Math.abs(next.y - ty) < 0.5) next.y = ty;
+      plaqueOffset.current.set(m.id, next);
+      const px = Math.round(next.x);
+      const py = Math.round(next.y);
+      m.el.style.transform = px || py ? `translate(${px}px, ${py}px)` : "";
+      m.el.style.zIndex = px || py ? "20" : "";
+    }
+  };
+
+  const draw = () => {
+    rendererRef.current?.render(tickRef.current, dataRef.current, actorsNow());
+    followPlaques(true);
+  };
+
   useEffect(() => {
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx) return;
@@ -82,17 +160,21 @@ export function OfficeScene({
       snapshot.agents.map((a) => ({ id: a.id, appearance: appearances.get(a.id)! })),
     );
     rendererRef.current.setLight(lightRef.current);
-    rendererRef.current.render(tickRef.current, dataRef.current);
+    // ?grade=1: mostra a grade de caminhada (ajuste da planta em scene-config.ts).
+    if (new URLSearchParams(window.location.search).get("grade") === "1") rendererRef.current.setGrid(life.map);
+    draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layout, appearances]);
+  }, [layout, appearances, life]);
 
-  // Redesenha quando chegam dados novos ou a hora muda (importante com movimento reduzido).
+  // Redesenha quando chegam dados novos, a hora muda ou o movimento reduzido liga/desliga.
   useEffect(() => {
     rendererRef.current?.setLight(light);
-    rendererRef.current?.render(tickRef.current, dataRef.current);
-  }, [snapshot, light]);
+    draw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapshot, light, reduced, scale]);
 
-  // Animação: só roda com a cena visível na tela e sem prefers-reduced-motion.
+  // Animação: só roda com a cena visível na tela e sem prefers-reduced-motion
+  // (aí todos ficam sentados, só com os indicadores de status).
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     const el = wrapRef.current;
@@ -103,11 +185,22 @@ export function OfficeScene({
   }, []);
   useEffect(() => {
     if (reduced || !visible) return;
-    return subscribeTicker((tick) => {
+    let lastTick = -1;
+    let lastDraw = 0;
+    return subscribeFrame((tick, ms) => {
+      const visuals: Record<string, Visual | undefined> = {};
+      for (const [id, a] of dataRef.current.agents) visuals[id] = a.visual;
+      // Relógio próprio da simulação: após pausa (aba oculta/fora da tela) retoma sem saltos.
+      life.update(ms / 1000, visuals, lightRef.current.phase);
+      // ~12 quadros/s parado; ~30 enquanto alguém anda (movimento suave).
+      if (tick === lastTick && !(life.anyMoving() && ms - lastDraw >= 33)) return;
+      lastTick = tick;
+      lastDraw = ms;
       tickRef.current = tick;
-      rendererRef.current?.render(tick, dataRef.current);
+      rendererRef.current?.render(tick, dataRef.current, new Map(life.views().map((v) => [v.id, v])));
+      followPlaques();
     });
-  }, [reduced, visible]);
+  }, [reduced, visible, life]);
 
   const byId = new Map(snapshot.agents.map((a) => [a.id, a]));
   // Entrega de código pendente: selo pequeno na plaquinha de quem consolida (Atlas) e de quem revisa (Vera).
@@ -141,7 +234,13 @@ export function OfficeScene({
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = (e.clientX - rect.left) / scale;
     const sy = (e.clientY - rect.top) / scale;
-    // Tenta no chão e um pouco acima (personagem/móveis ficam "em pé").
+    // Primeiro o personagem (pode estar fora da sala, no café ou no jardim).
+    const hit = rendererRef.current?.actorAt(sx, sy);
+    if (hit) {
+      onSelect(hit, null);
+      return;
+    }
+    // Depois a sala: tenta no chão e um pouco acima (personagem/móveis ficam "em pé").
     for (const lift of [0, 10, 20]) {
       const p = unproject(sx, sy + lift);
       const room = layout.rooms.find((r) => insideRect(p, r.rect, 0.2));
@@ -179,6 +278,10 @@ export function OfficeScene({
             deliveryNote={deliveryMark(a)}
             selected={selectedId === a.id}
             onSelect={(el) => onSelect(a.id, el)}
+            plaqueRef={(el) => {
+              if (el) plaqueEls.current.set(a.id, el);
+              else plaqueEls.current.delete(a.id);
+            }}
           />
         );
       })}
@@ -195,7 +298,9 @@ function RoomOverlay({
   deliveryNote,
   selected,
   onSelect,
+  plaqueRef,
 }: {
+  plaqueRef: (el: HTMLDivElement | null) => void;
   small: boolean;
   bubbleRect: Rect | null;
   plaqueRect: Rect;
@@ -238,7 +343,7 @@ function RoomOverlay({
           )}
         </div>
       )}
-      <div className="group absolute" style={{ left: plaqueRect.x, top: plaqueRect.y, width: plaqueRect.w, height: plaqueRect.h }}>
+      <div ref={plaqueRef} className="group absolute will-change-transform" style={{ left: plaqueRect.x, top: plaqueRect.y, width: plaqueRect.w, height: plaqueRect.h }}>
         <button
           type="button"
           onClick={(e) => onSelect(e.currentTarget)}

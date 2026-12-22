@@ -29,6 +29,9 @@ import {
 } from "./geometry";
 import { ANIMATIONS, buildSpriteSheet, SPRITE_H, SPRITE_W, shade, type Appearance, type Pose } from "./sprites";
 import type { Flow, Visual } from "./state";
+import { decorFurniture, decorKind, platformFurniture, roomFurniture, seatOf, GRID_RES, type Box, type Furniture } from "./scene-config";
+import type { ActorView } from "./life";
+import type { WalkMap } from "./walkmap";
 
 export interface SceneAgent {
   id: string;
@@ -320,6 +323,75 @@ const CLOUDS = [
   { x: 120, y: 44, speed: 0.03 },
 ];
 
+// Ícones pequenos das pausas (sem balões de texto).
+const ACT_ICON: Record<string, { rows: string[]; color: string }> = {
+  coffee: { rows: ["..#.#.", ".#.#..", "#####.", "#...##", "#...#.", ".###.."], color: "#e2e8f0" },
+  book: { rows: [".##.##.", "#..#..#", "#..#..#", ".##.##."], color: "#fde68a" },
+  talk: { rows: [".#####.", "#.#.#.#", ".#####.", "..#...."], color: "#e2e8f0" },
+  zzz: { rows: Z_PX, color: "#c7d2fe" },
+  check: { rows: ["......#", ".....#.", "#...#..", ".#.#...", "..#...."], color: "#34d399" },
+};
+
+/** Item da cena ordenado por profundidade: móvel (pré-desenhado), cadeira ou personagem. */
+interface Item {
+  key: string;
+  box: Box;
+  /** retângulo na tela (px) */
+  r: { x0: number; y0: number; x1: number; y1: number };
+  depth: number;
+  img?: { canvas: HTMLCanvasElement; ox: number; oy: number };
+  dyn?: (tick: number, data: SceneData) => void;
+  wall?: boolean;
+  chair?: RoomSlot;
+  actor?: ActorView;
+}
+
+/** Ordem entre duas caixas no chão: -1 = a vem antes (está atrás), 1 = depois, 0 = sobrepostas. */
+function boxOrder(a: Box, b: Box): number {
+  const xs = a.x1 <= b.x0 ? -1 : b.x1 <= a.x0 ? 1 : 0;
+  const ys = a.y1 <= b.y0 ? -1 : b.y1 <= a.y0 ? 1 : 0;
+  if (xs === ys) return xs;
+  if (xs === 0) return ys;
+  if (ys === 0) return xs;
+  return a.x0 + a.x1 + a.y0 + a.y1 < b.x0 + b.x1 + b.y0 + b.y1 ? -1 : 1;
+}
+const rectsTouch = (a: Item["r"], b: Item["r"]) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+const boxDepth = (b: Box) => (b.x0 + b.x1 + b.y0 + b.y1) / 2;
+
+/** Pose do sprite para um personagem fora da cadeira. */
+function spriteFor(v: ActorView): { pose: Pose; flip: boolean; headRow: number; bob: number } {
+  const back = v.dir === "NE" || v.dir === "NW";
+  const flip = v.dir === "SW" || v.dir === "NW";
+  const odd = v.frame % 2 === 1;
+  const out = (pose: Pose, headRow = 3, bob = 0) => ({ pose, flip, headRow, bob });
+  switch (v.pose) {
+    case "walk":
+      return out(`${back ? "walkB" : "walkF"}${(v.frame % 4) + 1}` as Pose, 3, odd ? 1 : 0);
+    case "look":
+      return out("standB");
+    case "drink":
+      return back ? out("standB") : out(odd ? "drink1" : "drink2");
+    case "read":
+      return out("read");
+    case "stretch":
+      return odd ? out("stretch2") : out("stretch1", 1);
+    case "water":
+      return out(odd ? "water2" : "water1");
+    case "talk":
+      return back ? out("standB") : out(odd ? "talk1" : "standF");
+    case "sit":
+      return out(odd ? "sit2" : "sit1", 6);
+    case "sitRead":
+      return out("sitRead", 6);
+    case "yawn":
+      return out("yawn");
+    case "cheer":
+      return v.hop > 0 ? out("stretch1", 1) : out("standF");
+    default:
+      return out(back ? "standB" : "standF");
+  }
+}
+
 function makeLayer(): { canvas: HTMLCanvasElement; ctx: Ctx } {
   const canvas = document.createElement("canvas");
   canvas.width = SCENE_W;
@@ -339,12 +411,23 @@ export class OfficeRenderer {
   private platform: HTMLCanvasElement;
   private sky: { key: string; canvas: HTMLCanvasElement } | null = null;
   private stars: { x: number; y: number; bright: boolean; phase: number }[] = [];
-  private roomLayers = new Map<string, HTMLCanvasElement>();
+  private floors: HTMLCanvasElement;
   private roomOrder = new Map<string, number>();
-  private decorLayers: { cell: Cell; canvas: HTMLCanvasElement }[] = [];
+  private statics: Item[] = [];
+  /** arestas estáticas: statics[i] vem antes de statics[j] */
+  private staticAfter: number[][] = [];
   private sheets = new Map<string, ReturnType<typeof buildSpriteSheet>>();
   private paths = new Map<string, Pt[]>();
   private light: DayLight = lightAt(22 * 60);
+  private grid: WalkMap | null = null;
+  /** quem está na própria cadeira neste quadro */
+  private seatedNow = new Set<string>();
+  /** circulação ativa (sem movimento reduzido) */
+  private lifeOn = false;
+  /** Retângulos dos personagens no último quadro (clique). */
+  private hits: { id: string; x0: number; y0: number; x1: number; y1: number }[] = [];
+  /** Topo da cabeça de cada personagem no último quadro (px da cena), para as plaquinhas. */
+  readonly anchors = new Map<string, { x: number; y: number; seated: boolean }>();
 
   constructor(
     private readonly out: Ctx,
@@ -368,11 +451,14 @@ export class OfficeRenderer {
     [...rooms]
       .sort((a, b) => hash(a.agentId) - hash(b.agentId))
       .forEach((room, i) => this.roomOrder.set(room.agentId, i));
+    const floors = makeLayer();
+    this.floors = floors.canvas;
     for (const room of rooms) {
-      this.roomLayers.set(room.agentId, this.drawRoom(room));
+      this.drawRoomFloor(floors.ctx, room);
       this.paths.set(room.agentId, pathToCenter(room.cell));
     }
-    for (const cell of freeCells) this.decorLayers.push({ cell, canvas: this.drawDecorCell(cell) });
+    for (const cell of freeCells) this.drawDecorFloor(floors.ctx, cell);
+    this.buildStatics(freeCells);
     for (const a of agents) this.sheets.set(a.id, buildSpriteSheet(a.appearance));
   }
 
@@ -381,8 +467,214 @@ export class OfficeRenderer {
     this.light = light;
   }
 
-  /** Desenha um frame. tick avança ~12 vezes por segundo. */
-  render(tick: number, data: SceneData) {
+  /** Grade de caminhada desenhada por cima (depuração com ?grade=1). */
+  setGrid(map: WalkMap | null) {
+    this.grid = map;
+  }
+
+  /** Personagem sob o ponto (px da cena), pelo último quadro desenhado. */
+  actorAt(x: number, y: number): string | null {
+    for (let i = this.hits.length - 1; i >= 0; i--) {
+      const h = this.hits[i];
+      if (x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1) return h.id;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- itens ordenados
+  /** Pré-desenha cada móvel numa camada pequena (recortada) e calcula a ordem fixa entre eles. */
+  private buildStatics(freeCells: Cell[]) {
+    const scratch = makeLayer();
+    const bake = (draw: (c: Ctx) => void) => {
+      const c = scratch.ctx;
+      c.clearRect(0, 0, SCENE_W, SCENE_H);
+      draw(c);
+      const data = c.getImageData(0, 0, SCENE_W, SCENE_H).data;
+      let x0 = SCENE_W;
+      let y0 = SCENE_H;
+      let x1 = -1;
+      let y1 = -1;
+      for (let y = 0; y < SCENE_H; y++) {
+        for (let x = 0; x < SCENE_W; x++) {
+          if (data[(y * SCENE_W + x) * 4 + 3] === 0) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+      if (x1 < 0) return null;
+      const w = x1 - x0 + 1;
+      const h = y1 - y0 + 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext("2d")!.drawImage(scratch.canvas, x0, y0, w, h, 0, 0, w, h);
+      return { canvas, ox: x0, oy: y0, r: { x0, y0, x1: x1 + 1, y1: y1 + 1 } };
+    };
+    const add = (f: Furniture, draw: ((c: Ctx) => void) | null, extra: Partial<Item> = {}) => {
+      const baked = draw ? bake(draw) : null;
+      const r = baked?.r ?? extra.r;
+      if (!r) return;
+      this.statics.push({ key: f.id, box: f.box, r, depth: boxDepth(f.box), img: baked ? { canvas: baked.canvas, ox: baked.ox, oy: baked.oy } : undefined, ...extra });
+    };
+    const center = (b: Box) => ({ x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 });
+
+    for (const room of this.rooms) {
+      for (const f of roomFurniture(room)) {
+        const b = f.box;
+        switch (f.kind) {
+          case "wallL":
+          case "wallR": {
+            const side = f.kind === "wallL" ? "L" : "R";
+            add(f, (c) => this.drawWall(c, room, side), { wall: true, dyn: (tick, data) => this.wallFrame(room, side, tick, data) });
+            break;
+          }
+          case "desk":
+            add(f, (c) => this.drawDesk(c, room), { dyn: (tick, data) => this.deskFrame(room, tick, data) });
+            break;
+          case "chair": {
+            const s = iso(seatOf(room).x, seatOf(room).y, 0);
+            const sx = Math.round(s.x - SPRITE_W / 2);
+            const sy = Math.round(s.y - SPRITE_H + 3);
+            add(f, null, { chair: room, r: { x0: sx, y0: sy, x1: sx + SPRITE_W, y1: sy + SPRITE_H } });
+            break;
+          }
+          case "plant": {
+            const p = center(b);
+            add(f, (c) => this.plant(c, p.x, p.y, 0));
+            break;
+          }
+          case "shelf":
+            add(f, (c) => this.shelf(c, b.x0, b.y0, b.y1));
+            break;
+          case "rack":
+            add(f, (c) => box(c, b.x0, b.y0, b.x1, b.y1, 0, 22, "#2a3560", "#151c3a", "#0f1530"), {
+              dyn: (tick, data) => {
+                const v = data.agents.get(room.agentId)?.visual;
+                const active = v === "working" || v === "reviewing";
+                const rack = planeR(b.x0, b.y1, 0);
+                for (let i = 0; i < 6; i++) ppx(this.ctx, rack, 2 + (i % 2) * 2, 4 + i * 3, (tick + i) % (active ? 3 : 5) < 2 ? "#34d399" : "#0f766e");
+              },
+            });
+            break;
+          case "cooler":
+            add(f, (c) => this.waterCooler(c, b.x0, b.y0));
+            break;
+          case "sofaD":
+            add(f, (c) => {
+              box(c, b.x0, b.y0, b.x1, b.y1, 0, 5, "#3b2f74", "#2c2358", "#221b47");
+              box(c, b.x0, b.y0, b.x0 + 0.25, b.y1, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
+            });
+            break;
+        }
+      }
+    }
+    for (const cell of freeCells) {
+      for (const f of decorFurniture(cell)) {
+        const b = f.box;
+        switch (f.kind) {
+          case "sofa":
+            add(f, (c) => {
+              box(c, b.x0, b.y0, b.x1, b.y1, 0, 5, "#3b2f74", "#2c2358", "#221b47");
+              box(c, b.x0, b.y0, b.x0 + 0.3, b.y1, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
+              for (let k = 0; k < 3; k++) box(c, b.x0 + 0.4, b.y0 + 0.3 + k * 1.1, b.x0 + 0.7, b.y0 + 1.0 + k * 1.1, 5, 7, "#8b5cf6", "#6d28d9", "#5b21b6");
+            });
+            break;
+          case "table":
+            add(f, (c) => box(c, b.x0, b.y0, b.x1, b.y1, 0, 4, "#1e2a52", "#141d3d", "#0f1730"), { dyn: (tick) => this.hologram(b, tick) });
+            break;
+          case "armchair":
+            add(f, (c) => box(c, b.x0, b.y0, b.x1, b.y1, 0, 5, "#334155", "#1e293b", "#172033"));
+            break;
+          case "coffee":
+            add(f, (c) => this.coffeeMachine(c, b), { dyn: (tick) => this.coffeeSteam(b, tick) });
+            break;
+          case "plant": {
+            const p = center(b);
+            add(f, (c) => this.plant(c, p.x, p.y, 0));
+            break;
+          }
+          case "tree": {
+            const p = center(b);
+            add(f, (c) => this.tree(c, p.x, p.y));
+            break;
+          }
+          case "bench":
+            add(f, (c) => box(c, b.x0, b.y0, b.x1, b.y1, 0, 3, "#8a5228", "#6b3e1e", "#5a3318"));
+            break;
+        }
+      }
+    }
+    for (const f of platformFurniture()) {
+      const p = center(f.box);
+      add(f, (c) => this.plant(c, p.x, p.y, 1));
+    }
+
+    // Ordem fixa entre os móveis que se sobrepõem na tela.
+    const n = this.statics.length;
+    this.staticAfter = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = this.statics[i];
+        const b = this.statics[j];
+        if (!rectsTouch(a.r, b.r)) continue;
+        let o = boxOrder(a.box, b.box);
+        if (o === 0) o = a.depth <= b.depth ? -1 : 1;
+        if (o < 0) this.staticAfter[i].push(j);
+        else this.staticAfter[j].push(i);
+      }
+    }
+  }
+
+  /** Ordena móveis + personagens (Kahn só entre itens que se sobrepõem na tela). */
+  private sortItems(actors: Item[]): Item[] {
+    const items = [...this.statics, ...actors];
+    const n = items.length;
+    const ns = this.statics.length;
+    const after: number[][] = this.staticAfter.map((l) => [...l]);
+    for (let k = ns; k < n; k++) after.push([]);
+    const indeg = new Array<number>(n).fill(0);
+    for (let i = 0; i < ns; i++) for (const j of after[i]) indeg[j]++;
+    for (let k = ns; k < n; k++) {
+      const a = items[k];
+      for (let i = 0; i < n; i++) {
+        if (i === k || (i >= ns && i < k)) continue; // pares de personagens: uma vez só
+        const b = items[i];
+        if (!rectsTouch(a.r, b.r)) continue;
+        let o = boxOrder(a.box, b.box);
+        // Footprints sobrepostos: personagem por cima do móvel (sentado no sofá, na frente da cadeira).
+        if (o === 0) o = i < ns ? 1 : a.depth <= b.depth ? -1 : 1;
+        if (o < 0) {
+          after[k].push(i);
+          indeg[i]++;
+        } else {
+          after[i].push(k);
+          indeg[k]++;
+        }
+      }
+    }
+    const done = new Array<boolean>(n).fill(false);
+    const out: Item[] = [];
+    for (let step = 0; step < n; step++) {
+      let pick = -1;
+      for (let i = 0; i < n; i++) {
+        if (done[i] || indeg[i] > 0) continue;
+        if (pick < 0 || items[i].depth < items[pick].depth) pick = i;
+      }
+      if (pick < 0) {
+        // ciclo (raro): solta o mais ao fundo
+        for (let i = 0; i < n; i++) if (!done[i] && (pick < 0 || items[i].depth < items[pick].depth)) pick = i;
+      }
+      done[pick] = true;
+      out.push(items[pick]);
+      for (const j of after[pick]) indeg[j]--;
+    }
+    return out;
+  }
+
+  /** Desenha um frame. tick avança ~12 vezes por segundo. actors = null: todos sentados (movimento reduzido). */
+  render(tick: number, data: SceneData, actors: Map<string, ActorView> | null = null) {
     const L = this.light;
     const out = this.out;
     out.clearRect(0, 0, SCENE_W, SCENE_H);
@@ -410,22 +702,72 @@ export class OfficeRenderer {
     }
     ctx.drawImage(this.platform, 0, 0);
     this.drawFlows(tick, data);
+    ctx.drawImage(this.floors, 0, 0);
+    this.lifeOn = actors != null;
+    this.seatedNow.clear();
+    for (const room of this.rooms) if (this.isSeated(room.agentId, actors)) this.seatedNow.add(room.agentId);
 
-    // Salas e áreas livres em ordem de profundidade.
-    const items: { depth: number; draw: () => void }[] = [];
-    for (const room of this.rooms) {
-      items.push({ depth: room.cell.cx + room.cell.cy, draw: () => this.drawRoomFrame(room, tick, data) });
+    // Chão: contornos, luz, sombras e brilho das luminárias.
+    for (const room of this.rooms) this.roomFloorFrame(room, tick, data, actors);
+    if (actors) for (const v of actors.values()) if (!v.seated) this.actorShadow(v);
+
+    // Móveis e personagens em ordem de profundidade.
+    const actorItems: Item[] = [];
+    if (actors) {
+      for (const v of actors.values()) {
+        if (v.seated || !data.agents.has(v.id)) continue;
+        const s = spriteFor(v);
+        const p = iso(v.pos.x, v.pos.y, 0);
+        const sx = Math.round(p.x - SPRITE_W / 2);
+        const sy = Math.round(p.y - (SPRITE_H - 1) - v.hop - v.lift - s.bob);
+        const rr = 0.2;
+        actorItems.push({
+          key: v.id,
+          box: { x0: v.pos.x - rr, y0: v.pos.y - rr, x1: v.pos.x + rr, y1: v.pos.y + rr },
+          r: { x0: sx, y0: sy, x1: sx + SPRITE_W, y1: sy + SPRITE_H },
+          depth: v.pos.x + v.pos.y,
+          actor: v,
+        });
+      }
     }
-    for (const d of this.decorLayers) {
-      items.push({
-        depth: d.cell.cx + d.cell.cy,
-        draw: () => {
-          ctx.drawImage(d.canvas, 0, 0);
-          this.drawDecorFrame(d.cell, tick);
-        },
-      });
+    const order = this.sortItems(actorItems);
+    this.hits = [];
+    this.anchors.clear();
+    const marks: { id: string; x: number; y: number; icon: ActorView["icon"] }[] = [];
+    const ghosts: Item[] = [];
+    order.forEach((it, idx) => {
+      if (it.img) ctx.drawImage(it.img.canvas, it.img.ox, it.img.oy);
+      it.dyn?.(tick, data);
+      if (it.chair) {
+        const m = this.drawChair(it.chair, tick, data, actors);
+        if (m) marks.push(m);
+      }
+      if (it.actor) {
+        const v = it.actor;
+        const s = spriteFor(v);
+        this.sheets.get(v.id)?.draw(ctx, s.pose, it.r.x0, it.r.y0, s.flip);
+        this.hits.push({ id: v.id, ...it.r });
+        const head = { x: it.r.x0 + SPRITE_W / 2, y: it.r.y0 + s.headRow };
+        this.anchors.set(v.id, { ...head, seated: false });
+        marks.push({ id: v.id, x: it.r.x0, y: it.r.y0 + s.headRow, icon: v.icon });
+        // Atrás de uma parede: contorno translúcido por cima (ninguém some de vista).
+        for (let j = idx + 1; j < order.length; j++) {
+          if (order[j].wall && rectsTouch(order[j].r, it.r)) {
+            ghosts.push(it);
+            break;
+          }
+        }
+      }
+    });
+    for (const g of ghosts) {
+      const v = g.actor!;
+      const s = spriteFor(v);
+      ctx.globalAlpha = 0.4;
+      this.sheets.get(v.id)?.draw(ctx, s.pose, g.r.x0, g.r.y0, s.flip);
+      ctx.globalAlpha = 1;
     }
-    items.sort((a, b) => a.depth - b.depth).forEach((i) => i.draw());
+    for (const m of marks) this.drawMarks(m, tick, data);
+    if (this.grid) this.drawGrid(this.grid);
 
     // Ajuste de cor global, sempre sutil (≤ MAX_GRADE): só "temperatura", sem lavar.
     if (L.tintA > 0.005) {
@@ -557,45 +899,49 @@ export class OfficeRenderer {
         line(ctx, iso(path[i - 1].x, path[i - 1].y), iso(path[i].x, path[i].y), "#1d3f86", 2);
       }
     }
-    // Plantas nas bordas da plataforma
-    const plants: [number, number][] = [[0.6, 8], [0.6, 16], [8, 0.6], [16, 0.6], [23.2, 8.2], [8.2, 23.2], [23.2, 16.5], [16.5, 23.2]];
-    for (const [x, y] of plants) this.plant(ctx, x, y, 1);
+    // (as plantas das bordas são itens ordenados: ver buildStatics)
     return canvas;
   }
 
   // ---------------------------------------------------------------- sala estática
-  private drawRoom(room: RoomSlot): HTMLCanvasElement {
-    const { canvas, ctx } = makeLayer();
+  /** Piso da sala (vai para a camada de chão). */
+  private drawRoomFloor(ctx: Ctx, room: RoomSlot) {
     const { x0, y0, x1, y1 } = room.rect;
     const t = THEME[room.theme];
-    const glass = room.theme === "diretoria";
-
-    // Piso xadrez sutil
     floorQuad(ctx, x0, y0, x1, y1, 0, t.floorTint);
     for (let x = x0; x < x1; x++)
       for (let y = y0; y < y1; y++) if ((Math.floor(x) + Math.floor(y)) % 2) floorQuad(ctx, x, y, Math.min(x + 1, x1), Math.min(y + 1, y1), 0, shade(t.floorTint, 0.06));
     // Base da sala (espessura do piso)
     fillPoly(ctx, [iso(x0, y1, 0), iso(x1, y1, 0), iso(x1, y1, -2), iso(x0, y1, -2)], "#0a1130");
     fillPoly(ctx, [iso(x1, y0, 0), iso(x1, y1, 0), iso(x1, y1, -2), iso(x1, y0, -2)], "#070d26");
+  }
 
-    // Paredes do fundo (com espessura): esquerda (x = x0) e direita (y = y0)
-    const wl = glass ? "#1b3a6e" : P.wallL;
-    const wr = glass ? "#16305f" : P.wallR;
-    box(ctx, x0 - 0.25, y0 - 0.25, x0, y1, 0, WALL_H, P.wallCap, P.wallEnd, wl);
-    box(ctx, x0, y0 - 0.25, x1, y0, 0, WALL_H, P.wallCap, wr, P.wallEnd);
-    if (glass) {
-      // Caixilhos de vidro
-      for (let y = y0 + 1.75; y < y1; y += 1.75) line(ctx, iso(x0, y, 0), iso(x0, y, WALL_H), "#2f5aa0");
-      for (let x = x0 + 1.75; x < x1; x += 1.75) line(ctx, iso(x, y0, 0), iso(x, y0, WALL_H), "#2f5aa0");
-      line(ctx, iso(x0, y0, WALL_H - 1), iso(x0, y1, WALL_H - 1), "#22d3ee66");
-      line(ctx, iso(x0, y0, WALL_H - 1), iso(x1, y0, WALL_H - 1), "#22d3ee66");
+  /** Parede do fundo (com espessura) e a decoração fixa dela: L = esquerda (x = x0), R = direita (y = y0). */
+  private drawWall(ctx: Ctx, room: RoomSlot, side: "L" | "R") {
+    const { x0, y0, x1, y1 } = room.rect;
+    const t = THEME[room.theme];
+    const glass = room.theme === "diretoria";
+    if (side === "L") {
+      box(ctx, x0 - 0.25, y0 - 0.25, x0, y1, 0, WALL_H, P.wallCap, P.wallEnd, glass ? "#1b3a6e" : P.wallL);
+      if (glass) {
+        for (let y = y0 + 1.75; y < y1; y += 1.75) line(ctx, iso(x0, y, 0), iso(x0, y, WALL_H), "#2f5aa0");
+        line(ctx, iso(x0, y0, WALL_H - 1), iso(x0, y1, WALL_H - 1), "#22d3ee66");
+      }
+      line(ctx, iso(x0, y0, 1), iso(x0, y1, 1), t.accent + "55");
+    } else {
+      box(ctx, x0, y0 - 0.25, x1, y0, 0, WALL_H, P.wallCap, glass ? "#16305f" : P.wallR, P.wallEnd);
+      if (glass) {
+        for (let x = x0 + 1.75; x < x1; x += 1.75) line(ctx, iso(x, y0, 0), iso(x, y0, WALL_H), "#2f5aa0");
+        line(ctx, iso(x0, y0, WALL_H - 1), iso(x1, y0, WALL_H - 1), "#22d3ee66");
+      }
+      line(ctx, iso(x0, y0, 1), iso(x1, y0, 1), t.accent + "55");
     }
-    // Rodapé com luz do departamento
-    line(ctx, iso(x0, y0, 1), iso(x0, y1, 1), t.accent + "55");
-    line(ctx, iso(x0, y0, 1), iso(x1, y0, 1), t.accent + "55");
+    this.wallDecorStatic(ctx, room, side);
+  }
 
-    this.wallDecorStatic(ctx, room);
-
+  /** Mesa com monitores, teclado e luminária (o conteúdo das telas é desenhado a cada quadro). */
+  private drawDesk(ctx: Ctx, room: RoomSlot) {
+    const { x0, y0, x1 } = room.rect;
     // Mesa encostada na parede direita
     const dx0 = x0 + 1;
     const dx1 = x1 - 1;
@@ -617,20 +963,6 @@ export class OfficeRenderer {
     const stem = iso(lamp.x, lamp.y, 8);
     ctx.fillStyle = "#475569";
     ctx.fillRect(stem.x, stem.y - 6, 1, 6);
-
-    // Props de chão
-    this.plant(ctx, x0 + 0.6, y1 - 0.7, 0);
-    if (room.theme === "projetos" || room.theme === "diretoria") this.shelf(ctx, x0 + 0.05, y0 + 1.6, y0 + 3.2);
-    if (room.theme === "operacoes") {
-      box(ctx, x1 - 0.9, y0 + 0.1, x1 - 0.1, y0 + 0.9, 0, 22, "#2a3560", "#151c3a", "#0f1530");
-    }
-    if (room.theme === "dados" || room.theme === "diretoria") this.waterCooler(ctx, x1 - 0.7, y0 + 0.2);
-    if (room.theme === "diretoria") {
-      // Sofá e anel central (o núcleo da rede)
-      box(ctx, x0 + 0.3, y1 - 2.4, x0 + 1.1, y1 - 0.9, 0, 5, "#3b2f74", "#2c2358", "#221b47");
-      box(ctx, x0 + 0.3, y1 - 2.4, x0 + 0.55, y1 - 0.9, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
-    }
-    return canvas;
   }
 
   /** Posição da luminária na mesa: ponta direita, ou frente-esquerda se houver 3 monitores. */
@@ -653,13 +985,20 @@ export class OfficeRenderer {
   }
 
   /** Decoração fixa das paredes, por tema. */
-  private wallDecorStatic(ctx: Ctx, room: RoomSlot) {
+  private wallDecorStatic(ctx: Ctx, room: RoomSlot, side: "L" | "R") {
     const { x0, y0, y1, x1 } = room.rect;
     const t = THEME[room.theme];
     const L = planeL(x0, y1, 0);
     const lenL = (y1 - y0) * 8;
     const R = planeR(x0, y0, 0);
     const lenR = (x1 - x0) * 8;
+    if (side === "R") {
+      // Placa com o ícone do departamento na parede direita, à direita dos monitores
+      const signR = lenR - 12;
+      prect(ctx, R, signR, 15, 9, 9, "#0b1027");
+      pbitmap(ctx, R, signR + 1, 16, ICON[t.icon], { "#": t.accent });
+      return;
+    }
 
     switch (room.theme) {
       case "projetos": {
@@ -705,23 +1044,32 @@ export class OfficeRenderer {
       default:
         prect(ctx, L, 8, 9, 26, 12, "#d7dde8"); // quadro branco
     }
-    // Placa com o ícone do departamento na parede direita, à direita dos monitores
-    const signR = lenR - 12;
-    prect(ctx, R, signR, 15, 9, 9, "#0b1027");
-    pbitmap(ctx, R, signR + 1, 16, ICON[t.icon], { "#": t.accent });
   }
 
   // ---------------------------------------------------------------- frame da sala
-  private drawRoomFrame(room: RoomSlot, tick: number, data: SceneData) {
+  /** O agente está sentado na própria cadeira neste quadro? */
+  private isSeated(id: string, actors: Map<string, ActorView> | null): boolean {
+    return !actors || (actors.get(id)?.seated ?? true);
+  }
+
+  /** Quanto a luminária está acesa (0..1): acende no entardecer, uma sala de cada vez; quem trabalha fica com a luz acesa. */
+  private lampLevel(room: RoomSlot, v: Visual | undefined): number {
+    const L = this.light;
+    const order = this.roomOrder.get(room.agentId) ?? 0;
+    const n = Math.max(1, this.rooms.length);
+    let lampOn = Math.max(0, Math.min(1, (L.lamps - order / (n + 1)) * (n + 1)));
+    if ((v === "working" || v === "reviewing") && L.lamps > 0.05) lampOn = 1;
+    return lampOn;
+  }
+
+  /** Parte do chão que muda a cada quadro: contorno, sol, sombras, luz da luminária, anel do Atlas. */
+  private roomFloorFrame(room: RoomSlot, tick: number, data: SceneData, actors: Map<string, ActorView> | null) {
     const ctx = this.ctx;
     const agent = data.agents.get(room.agentId);
-    const layer = this.roomLayers.get(room.agentId);
-    if (layer) ctx.drawImage(layer, 0, 0);
     if (!agent) return;
     const { x0, y0, x1, y1 } = room.rect;
     const t = THEME[room.theme];
     const v = agent.visual;
-    const on = v !== "idle" && v !== "offline";
 
     // Contorno do piso: mais forte quando o agente participa da missão
     const edge = v === "error" ? P.rose : v === "awaiting_approval" ? P.amber : t.accent;
@@ -730,19 +1078,13 @@ export class OfficeRenderer {
     line(ctx, iso(x1, y0), iso(x1, y1), edge + pulse);
 
     const L = this.light;
-    const seatW = { x: (x0 + x1) / 2 + 0.9, y: y0 + 1.9 };
-
-    // Luz natural entrando pela fachada (feixe no piso) e sombra do personagem:
+    const seatW = seatOf(room);
+    // Luz natural entrando pela fachada (feixe no piso) e sombras da mesa/personagem:
     // de manhã aponta para oeste, à tarde para leste; mais longa com o sol baixo.
     if (L.daylight > 0.02 && L.sun != null) {
       const long = 1 - L.sunAltitude;
       const dir = L.sun < 0.5 ? -1 : 1;
       const d = L.daylight;
-      // Quinas das paredes iluminadas pelo sol (devolvem o volume da sala).
-      line(ctx, iso(x0, y0, WALL_H), iso(x0, y1, WALL_H), withAlpha(L.daylightColor, d * 0.75));
-      line(ctx, iso(x0, y0, WALL_H), iso(x1, y0, WALL_H), withAlpha(L.daylightColor, d * 0.45));
-      // Feixe de sol no piso: luz SOMADA (lighter), que clareia sem apagar a cor
-      // do piso; núcleo + borda mais forte, deslocado conforme a hora.
       const bx = dir < 0 ? x1 - 2.6 - long * 1.2 : x0 + 0.6;
       const bw = 1.6 + long * 1.2;
       ctx.globalCompositeOperation = "lighter";
@@ -751,79 +1093,152 @@ export class OfficeRenderer {
       ctx.globalAlpha = d * 0.22;
       floorQuad(ctx, bx, y0 + 2.2, bx + 0.25, y1 - 0.4, 0, L.daylightColor);
       ctx.globalCompositeOperation = "source-over";
-      // Sombras: mesa e personagem (curtas de manhã, longas à tarde).
       const len = 0.5 + long * 2.4;
       ctx.globalAlpha = d * 0.4;
       floorQuad(ctx, Math.max(x0 + 0.1, x0 + 1 - dir * len * 0.4), y0 + 1.3, Math.min(x1 - 0.1, x1 - 1 - dir * len * 0.4), y0 + 1.6 + long * 0.5, 0, "#020617");
-      ctx.globalAlpha = d * 0.55;
-      floorQuad(ctx, Math.min(seatW.x, seatW.x - dir * len), seatW.y - 0.15, Math.max(seatW.x, seatW.x - dir * len), seatW.y + 0.35, 0, "#020617");
+      if (this.isSeated(room.agentId, actors)) {
+        ctx.globalAlpha = d * 0.55;
+        floorQuad(ctx, Math.min(seatW.x, seatW.x - dir * len), seatW.y - 0.15, Math.max(seatW.x, seatW.x - dir * len), seatW.y + 0.35, 0, "#020617");
+      }
       ctx.globalAlpha = 1;
     }
 
-    // Luminária: acende no entardecer, uma sala de cada vez; quem trabalha
-    // fica com a luz acesa sempre que já está escuro.
-    const order = this.roomOrder.get(room.agentId) ?? 0;
-    const n = Math.max(1, this.rooms.length);
-    let lampOn = Math.max(0, Math.min(1, (L.lamps - order / (n + 1)) * (n + 1)));
-    if ((v === "working" || v === "reviewing") && L.lamps > 0.05) lampOn = 1;
-    const lamp = this.lampPos(room);
-    const bulb = iso(lamp.x, lamp.y, 14);
+    const lampOn = this.lampLevel(room, v);
     if (lampOn > 0.02) {
+      const lamp = this.lampPos(room);
       ctx.globalAlpha = lampOn * 0.16;
       floorQuad(ctx, lamp.x - 1.6, lamp.y + 0.3, lamp.x + 1.4, lamp.y + 2.6, 0, "#fde68a");
+      ctx.globalAlpha = 1;
+    }
+    if (room.theme === "diretoria") this.atlasRing(room, tick, data);
+  }
+
+  /** Partes animadas da parede (por cima dela): quina ao sol, telão do Atlas, quadros. */
+  private wallFrame(room: RoomSlot, side: "L" | "R", tick: number, data: SceneData) {
+    const ctx = this.ctx;
+    const agent = data.agents.get(room.agentId);
+    const { x0, y0, x1, y1 } = room.rect;
+    const L = this.light;
+    if (L.daylight > 0.02 && L.sun != null) {
+      if (side === "L") line(ctx, iso(x0, y0, WALL_H), iso(x0, y1, WALL_H), withAlpha(L.daylightColor, L.daylight * 0.75));
+      else line(ctx, iso(x0, y0, WALL_H), iso(x1, y0, WALL_H), withAlpha(L.daylightColor, L.daylight * 0.45));
+    }
+    if (side !== "L" || !agent) return;
+    if (room.theme === "diretoria") this.atlasScreen(room, tick, data);
+    this.wallDecorFrame(room, tick, agent.visual);
+  }
+
+  /** Mesa: luz da luminária no tampo, lâmpada e telas (acesas só com o agente sentado). */
+  private deskFrame(room: RoomSlot, tick: number, data: SceneData) {
+    const ctx = this.ctx;
+    const agent = data.agents.get(room.agentId);
+    if (!agent) return;
+    const { y0 } = room.rect;
+    const v = agent.visual;
+    const lampOn = this.lampLevel(room, v);
+    const lamp = this.lampPos(room);
+    if (lampOn > 0.02) {
       ctx.globalAlpha = lampOn * 0.3;
       floorQuad(ctx, lamp.x - 0.9, y0 + 0.3, lamp.x + 0.9, y0 + 1.3, 7, "#fde68a");
       ctx.globalAlpha = 1;
     }
+    const bulb = iso(lamp.x, lamp.y, 14);
     ctx.fillStyle = lampOn > 0.5 ? "#fde68a" : lampOn > 0.02 ? "#a89a6a" : "#64748b";
     ctx.fillRect(bulb.x - 1, bulb.y, 3, 1);
     ctx.fillStyle = "#475569";
     ctx.fillRect(bulb.x - 1, bulb.y - 1, 3, 1);
 
-    if (room.theme === "diretoria") this.atlasCore(room, tick, data);
-    this.wallDecorFrame(room, tick, v);
-
-    // Telas dos monitores
+    // Longe da mesa, a tela fica em descanso (aprovação e erro continuam avisando).
+    const sv: Visual = this.seatedNow.has(room.agentId) || v === "awaiting_approval" || v === "error" || v === "offline" ? v : "idle";
     for (const [i, m] of this.monitorSlots(room).entries()) {
       const pl = planeR(m.x0, y0 + 0.6, 8);
       const w = Math.round((m.x1 - m.x0) * 8) - 2;
-      this.screen(pl, w, 8, room.theme, v, tick + i * 5, i);
+      this.screen(pl, w, 8, room.theme, sv, tick + i * 5, i);
     }
+  }
 
-    // Personagem na cadeira, de frente para os monitores
-    const seat = iso((x0 + x1) / 2 + 0.9, y0 + 1.9, 0);
-    const frames = ANIMATIONS[v] ?? ANIMATIONS.idle;
+  /** Cadeira: com o agente sentado (desenho de sempre) ou vazia. */
+  private drawChair(room: RoomSlot, tick: number, data: SceneData, actors: Map<string, ActorView> | null) {
+    const ctx = this.ctx;
+    const agent = data.agents.get(room.agentId);
+    const s = iso(seatOf(room).x, seatOf(room).y, 0);
+    const sx = Math.round(s.x - SPRITE_W / 2);
+    const sy = Math.round(s.y - SPRITE_H + 3);
+    const sheet = this.sheets.get(room.agentId);
+    if (!agent || !this.isSeated(room.agentId, actors)) {
+      sheet?.draw(ctx, "chair", sx, sy);
+      return null;
+    }
+    const view = actors?.get(room.agentId);
+    const v = agent.visual;
+    // "Concluído" comemora só alguns segundos; depois segue o status (ocioso na cadeira).
+    const anim: Visual = v === "done" && view && !view.cheer ? "idle" : v;
+    const frames = ANIMATIONS[anim] ?? ANIMATIONS.idle;
     const speed = v === "working" ? 2 : 4;
     const pose: Pose = frames[Math.floor(tick / speed) % frames.length];
-    const sheet = this.sheets.get(agent.id);
-    const sx = seat.x - SPRITE_W / 2;
-    const sy = seat.y - SPRITE_H + 3;
     sheet?.draw(ctx, pose, sx, sy);
+    this.hits.push({ id: room.agentId, x0: sx, y0: sy, x1: sx + SPRITE_W, y1: sy + SPRITE_H });
+    this.anchors.set(room.agentId, { x: sx + SPRITE_W / 2, y: sy + 1, seated: true });
+    if (v === "working" && tick % 16 < 2) {
+      ctx.fillStyle = "#ffffff55"; // brilho da tela refletido
+      ctx.fillRect(sx + 3, sy + 1, 6, 1);
+    }
+    return { id: room.agentId, x: sx, y: sy, icon: view?.icon ?? null };
+  }
 
-    // Marcadores pixel acima da cabeça
+  /** Sombra pequena sob quem está em pé/andando. */
+  private actorShadow(v: ActorView) {
+    const ctx = this.ctx;
+    const p = iso(v.pos.x, v.pos.y, 0);
+    const x = Math.round(p.x);
+    const y = Math.round(p.y);
+    ctx.fillStyle = "#02061766";
+    ctx.fillRect(x - 3, y - 1, 7, 2);
+    ctx.fillRect(x - 2, y - 2, 5, 1);
+  }
+
+  /** Marcadores acima da cabeça: alerta, erro, concluído e os ícones das pausas. */
+  private drawMarks(m: { id: string; x: number; y: number; icon: ActorView["icon"] }, tick: number, data: SceneData) {
+    const ctx = this.ctx;
+    const agent = data.agents.get(m.id);
+    if (!agent) return;
+    const v = agent.visual;
+    const sx = m.x;
+    const sy = m.y; // topo da cabeça
     if (v === "awaiting_approval" && tick % 8 < 5) {
       ctx.fillStyle = P.amber;
       ctx.fillRect(sx + 5, sy - 8, 2, 4);
       ctx.fillRect(sx + 5, sy - 3, 2, 1);
-    } else if (v === "error") {
+      return;
+    }
+    if (v === "error") {
       ctx.fillStyle = P.rose;
       for (let i = 0; i < 4; i++) {
         ctx.fillRect(sx + 4 + i, sy - 7 + i, 1, 1);
         ctx.fillRect(sx + 7 - i, sy - 7 + i, 1, 1);
       }
-    } else if (v === "done") {
-      ctx.fillStyle = P.emerald;
-      const ck = [[0, 2], [1, 3], [2, 4], [3, 3], [4, 2], [5, 1], [6, 0]];
-      for (const [cx, cy] of ck) ctx.fillRect(sx + 3 + cx, sy - 8 + cy, 1, 1);
-    } else if (on && v === "working" && tick % 16 < 2) {
-      ctx.fillStyle = "#ffffff55"; // brilho da tela refletido
-      ctx.fillRect(sx + 3, sy + 1, 6, 1);
+      return;
     }
-
-    // Detalhes vivos do período (só visuais; não mudam status nem regras).
-    if (v === "idle") {
+    const icon = m.icon ?? (v === "done" && !this.lifeOn ? "check" : null);
+    if (icon) {
+      const ic = ACT_ICON[icon];
+      const w = ic.rows[0].length;
+      const h = ic.rows.length;
+      const bob = icon === "zzz" ? -Math.floor((tick % 24) / 8) : tick % 16 < 8 ? 0 : -1;
+      const ix = sx + 6 - Math.floor(w / 2) + (icon === "zzz" ? 4 : 0);
+      const iy = sy - h - 3 + bob;
+      ctx.fillStyle = "#0b1027aa";
+      ctx.fillRect(ix - 1, iy - 1, w + 2, h + 2);
+      bitmap(ctx, ix, iy, ic.rows, { "#": ic.color });
+      return;
+    }
+    // Detalhes do período para quem descansa na cadeira (só visuais).
+    if (v === "idle" && this.seatedNow.has(m.id)) {
+      const room = this.rooms.find((r) => r.agentId === m.id);
+      if (!room) return;
+      const L = this.light;
+      const { x0, y0 } = room.rect;
       if ((L.phase === "morning" || L.phase === "dawn") && room.theme !== "pesquisa") {
-        // Vapor do café na caneca
         const mug = iso(x0 + 1 + 0.32, y0 + 0.82, 10);
         const f = tick % 12;
         ctx.fillStyle = "#e2e8f0aa";
@@ -831,7 +1246,6 @@ export class OfficeRenderer {
         ctx.fillStyle = "#e2e8f066";
         ctx.fillRect(mug.x + (f < 6 ? 1 : 0), mug.y - 4 - Math.floor(f / 4), 1, 1);
       } else if (L.phase === "night") {
-        // "Zzz" discreto subindo
         const f = tick % 36;
         const zs: [number, number][] = [[0, 0], [4, -5], [8, -10]];
         zs.forEach(([dx, dy], i) => {
@@ -841,6 +1255,25 @@ export class OfficeRenderer {
         });
       }
     }
+  }
+
+  /** Grade de caminhada (?grade=1): vermelho = bloqueado, âmbar = caminho escondido atrás de parede. */
+  private drawGrid(map: WalkMap) {
+    const ctx = this.ctx;
+    const s = 1 / GRID_RES;
+    for (let j = 0; j < map.n; j++) {
+      for (let i = 0; i < map.n; i++) {
+        const k = j * map.n + i;
+        if (!map.free[k]) {
+          ctx.globalAlpha = 0.35;
+          floorQuad(ctx, i * s + 0.05, j * s + 0.05, (i + 1) * s - 0.05, (j + 1) * s - 0.05, 0, "#ef4444");
+        } else if (map.cost[k] > 1.01) {
+          ctx.globalAlpha = 0.25;
+          floorQuad(ctx, i * s + 0.1, j * s + 0.1, (i + 1) * s - 0.1, (j + 1) * s - 0.1, 0, "#f59e0b");
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   /** Conteúdo animado da tela, conforme a função e o estado. */
@@ -958,8 +1391,6 @@ export class OfficeRenderer {
         // Terminal + engrenagem girando (alterna 2 frames) + LEDs do servidor
         for (let row = 0; row < 4; row++) prect(ctx, L, 8, 11 + row * 2, 2 + ((tick + row * 3) % 12), 1, active ? "#34d399" : "#1e3a2f");
         pbitmap(ctx, L, 30, 12, ICON.gear, { "#": active && tick % 4 < 2 ? "#fde68a" : P.amber });
-        const rack = planeR(x1 - 0.9, y0 + 0.9, 0);
-        for (let i = 0; i < 6; i++) ppx(ctx, rack, 2 + (i % 2) * 2, 4 + i * 3, (tick + i) % 5 < 2 ? "#34d399" : "#0f766e");
         break;
       }
       case "engenharia": {
@@ -977,9 +1408,9 @@ export class OfficeRenderer {
   }
 
   /** Telão do Atlas com o organograma (nós acendem para quem está envolvido) e o anel central. */
-  private atlasCore(room: RoomSlot, tick: number, data: SceneData) {
+  private atlasScreen(room: RoomSlot, tick: number, data: SceneData) {
     const ctx = this.ctx;
-    const { x0, y0, y1, x1 } = room.rect;
+    const { y0, y1, x0 } = room.rect;
     const L = planeL(x0, y1, 0);
     const len = (y1 - y0) * 8;
     const cxr = Math.floor((len - 12) / 2) + 5;
@@ -994,7 +1425,12 @@ export class OfficeRenderer {
       prect(ctx, L, r + 1, vv + 3, 1, 3, "#22d3ee44");
       prect(ctx, L, r, vv, 3, 3, a.involved ? (tick % 8 < 4 ? a.color : shade(a.color, 0.4)) : "#1e293b");
     });
-    // Anel no piso (elipse 2:1) pulsando quando há missão ativa
+  }
+
+  /** Anel no piso (elipse 2:1) pulsando quando há missão ativa. */
+  private atlasRing(room: RoomSlot, tick: number, data: SceneData) {
+    const ctx = this.ctx;
+    const { x0, y0, y1, x1 } = room.rect;
     const c = iso((x0 + x1) / 2 + 0.3, (y0 + y1) / 2 + 1.2, 0);
     const active = data.flows.length > 0 || [...data.agents.values()].some((a) => a.involved);
     const rad = 13;
@@ -1042,36 +1478,22 @@ export class OfficeRenderer {
   }
 
   // ---------------------------------------------------------------- áreas livres
-  private drawDecorCell(cell: Cell): HTMLCanvasElement {
-    const { canvas, ctx } = makeLayer();
+  /** Chão das áreas livres: tapete do lounge, grama do jardim. */
+  private drawDecorFloor(ctx: Ctx, cell: Cell) {
     const x0 = cell.cx * 8 + 1;
     const y0 = cell.cy * 8 + 1;
-    if (cell.cx === 0) {
-      // Lounge: tapete, sofá, poltrona e mesa de centro com holograma
+    if (decorKind(cell) === "lounge") {
       floorQuad(ctx, x0 + 0.5, y0 + 0.5, x0 + 5.5, y0 + 5.5, 0, "#1d1f52");
       floorQuad(ctx, x0 + 1, y0 + 1, x0 + 5, y0 + 5, 0, "#24276a");
-      box(ctx, x0 + 0.7, y0 + 1.2, x0 + 1.6, y0 + 4.8, 0, 5, "#3b2f74", "#2c2358", "#221b47");
-      box(ctx, x0 + 0.7, y0 + 1.2, x0 + 1.0, y0 + 4.8, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
-      for (let k = 0; k < 3; k++) box(ctx, x0 + 1.1, y0 + 1.5 + k * 1.1, x0 + 1.4, y0 + 2.2 + k * 1.1, 5, 7, "#8b5cf6", "#6d28d9", "#5b21b6");
-      box(ctx, x0 + 2.6, y0 + 2.4, x0 + 3.6, y0 + 3.6, 0, 4, "#1e2a52", "#141d3d", "#0f1730");
-      box(ctx, x0 + 4.2, y0 + 3.8, x0 + 5.1, y0 + 4.8, 0, 5, "#334155", "#1e293b", "#172033");
-      this.plant(ctx, x0 + 0.5, y0 + 5.3, 0);
-      this.plant(ctx, x0 + 5.2, y0 + 0.6, 0);
     } else {
-      // Jardim com árvores e banco
       floorQuad(ctx, x0 + 0.3, y0 + 0.3, x0 + 5.7, y0 + 5.7, 0, "#0f2a2a");
-      for (const [x, y] of [[1.5, 1.5], [4.5, 2], [2.5, 4.6]] as [number, number][]) this.tree(ctx, x0 + x, y0 + y);
-      box(ctx, x0 + 3.6, y0 + 4.2, x0 + 5.2, y0 + 4.7, 0, 3, "#8a5228", "#6b3e1e", "#5a3318");
     }
-    return canvas;
   }
 
-  private drawDecorFrame(cell: Cell, tick: number) {
-    if (cell.cx !== 0) return;
+  /** Holograma na mesa de centro do lounge. */
+  private hologram(b: Box, tick: number) {
     const ctx = this.ctx;
-    const x0 = cell.cx * 8 + 1;
-    const y0 = cell.cy * 8 + 1;
-    const p = iso(x0 + 3.1, y0 + 3, 6);
+    const p = iso((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, 6);
     const h = 3 + (tick % 12 < 6 ? 1 : 0);
     ctx.fillStyle = "#22d3ee55";
     ctx.fillRect(p.x - 2, p.y - h - 3, 5, h + 2);
@@ -1079,6 +1501,28 @@ export class OfficeRenderer {
     ctx.fillRect(p.x, p.y - h - 2, 1, 1);
   }
 
+  /** Canto do café: bancada de madeira, máquina e duas xícaras. */
+  private coffeeMachine(ctx: Ctx, b: Box) {
+    box(ctx, b.x0, b.y0, b.x1, b.y1, 0, 7, "#b5733a", "#8a5228", "#6b3e1e");
+    box(ctx, b.x0 + 0.15, b.y0 + 0.08, b.x0 + 0.65, b.y0 + 0.45, 7, 16, "#64748b", "#334155", "#1e293b");
+    box(ctx, b.x0 + 0.15, b.y0 + 0.08, b.x0 + 0.65, b.y0 + 0.45, 16, 17, "#94a3b8", "#475569", "#334155");
+    const spout = iso(b.x0 + 0.4, b.y0 + 0.45, 11);
+    ctx.fillStyle = "#0b1027";
+    ctx.fillRect(spout.x - 1, spout.y - 1, 3, 2);
+    const led = iso(b.x0 + 0.55, b.y0 + 0.45, 14);
+    ctx.fillStyle = "#f87171";
+    ctx.fillRect(led.x, led.y, 1, 1);
+    box(ctx, b.x0 + 0.85, b.y0 + 0.2, b.x0 + 1.0, b.y0 + 0.35, 7, 9, "#f8fafc", "#e2e8f0", "#cbd5e1");
+    box(ctx, b.x0 + 1.1, b.y0 + 0.3, b.x0 + 1.25, b.y0 + 0.45, 7, 9, "#f8fafc", "#e2e8f0", "#cbd5e1");
+  }
+
+  private coffeeSteam(b: Box, tick: number) {
+    const f = tick % 24;
+    if (f > 14) return;
+    const p = iso(b.x0 + 0.4, b.y0 + 0.45, 10);
+    this.ctx.fillStyle = "#e2e8f088";
+    this.ctx.fillRect(p.x + (f < 7 ? 0 : 1), p.y - 1 - Math.floor(f / 5), 1, 1);
+  }
   // ---------------------------------------------------------------- objetos
   private plant(ctx: Ctx, x: number, y: number, big: number) {
     box(ctx, x - 0.25, y - 0.25, x + 0.25, y + 0.25, 0, 4, "#7c4525", P.plantPot, "#7c4525");
