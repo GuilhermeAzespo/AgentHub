@@ -35,6 +35,8 @@ export interface OfficeSnapshot {
   visuals: Record<string, AgentVisual>;
   flows: Flow[];
   missions: { id: string; title: string; status: string; progress: number }[];
+  /** entregas de código em revisão (Vera) ou aguardando o usuário: indicador nas salas do Atlas e da Vera */
+  deliveries: { inReview: number; awaitingApproval: number };
 }
 
 const ACTIVE = ["PLANNING", "RUNNING", "AWAITING_APPROVAL", "PAUSED"] as const;
@@ -62,7 +64,7 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
   const now = new Date();
   const recentCut = new Date(now.getTime() - Math.max(RECENT_MS, 60_000));
 
-  const [agents, missions, tasks, approvals, costByAgent, costToday, events, messages] = await Promise.all([
+  const [agents, missions, tasks, approvals, costByAgent, costToday, events, messages, deliveryGroups] = await Promise.all([
     prisma.agent.findMany({
       orderBy: { order: "asc" },
       include: { department: true, permissions: { include: { tool: true } } },
@@ -101,6 +103,9 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
       take: 80,
       include: { toAgent: { select: { name: true } } },
     }),
+    prisma.missionWorkspace
+      .groupBy({ by: ["status"], where: { status: { in: ["IN_REVIEW", "AWAITING_APPROVAL"] } }, _count: { _all: true } })
+      .catch(() => [] as { status: string; _count: { _all: number } }[]),
   ]);
 
   const derived = deriveOffice({
@@ -175,5 +180,9 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
         status: m.status,
         progress: m.tasks.length ? m.tasks.filter((t) => t.status === "DONE" || t.status === "CANCELLED").length / m.tasks.length : 0,
       })),
+    deliveries: {
+      inReview: deliveryGroups.find((g) => g.status === "IN_REVIEW")?._count._all ?? 0,
+      awaitingApproval: deliveryGroups.find((g) => g.status === "AWAITING_APPROVAL")?._count._all ?? 0,
+    },
   };
 }

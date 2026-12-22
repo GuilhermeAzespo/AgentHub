@@ -7,6 +7,7 @@ import { ApprovalActions, MissionActions } from "@/components/Actions";
 import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/components/MissionBits";
 import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateOnly, money, timeOnly } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
+import { DeliveryPanel } from "@/components/code/DeliveryPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -20,10 +21,19 @@ const messageKindLabel: Record<string, string> = {
   FINAL: "Resultado final",
 };
 
-export default async function MissionDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function MissionDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ aba?: string; parte?: string; commit?: string }>;
+}) {
   const { id } = await params;
+  const sp = await searchParams;
   const m = await getMissionDetail(id);
   if (!m) notFound();
+  const hasCode = !!m.workspace;
+  const tab = hasCode && sp.aba === "entrega" ? "entrega" : "visao";
 
   const running = isMissionRunning(m.id);
   const live = running || LIVE_STATUSES.includes(m.status);
@@ -98,11 +108,59 @@ export default async function MissionDetailPage({ params }: { params: Promise<{ 
               </div>
               <div className="mt-2 font-semibold text-white">{a.title}</div>
               <p className="mt-1 text-sm text-slate-400">{a.reason}</p>
-              <ApprovalActions approvalId={a.id} />
+              {a.kind === "MERGE" ? (
+                tab !== "entrega" && (
+                  <Link href={`/missoes/${m.id}?aba=entrega`} className="btn-primary mt-4 inline-flex">
+                    Revisar entrega de código
+                  </Link>
+                )
+              ) : (
+                <ApprovalActions approvalId={a.id} />
+              )}
             </div>
           ))}
         </div>
       )}
+
+      {hasCode && (
+        <nav className="mt-8 flex gap-2" aria-label="Seções da missão">
+          {[
+            { key: "visao", label: "Visão geral", href: `/missoes/${m.id}` },
+            { key: "entrega", label: "Entrega de código", href: `/missoes/${m.id}?aba=entrega` },
+          ].map((t) => (
+            <Link
+              key={t.key}
+              href={t.href}
+              scroll={false}
+              aria-current={tab === t.key ? "page" : undefined}
+              className={`rounded-xl px-4 py-2 text-sm font-medium transition ${
+                tab === t.key ? "bg-gradient-to-r from-cyan-400/15 to-violet-400/10 text-white ring-1 ring-cyan-400/25" : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"
+              }`}
+            >
+              {t.label}
+            </Link>
+          ))}
+        </nav>
+      )}
+
+      {tab === "entrega" ? (
+        <div className="mt-4">
+          <DeliveryPanel mission={m} part={sp.parte ?? "resumo"} commitId={sp.commit} />
+        </div>
+      ) : (
+        <>
+          <OverviewSections m={m} isMock={isMock} />
+        </>
+      )}
+    </>
+  );
+}
+
+type MissionDetail = NonNullable<Awaited<ReturnType<typeof getMissionDetail>>>;
+
+function OverviewSections({ m, isMock }: { m: MissionDetail; isMock: boolean }) {
+  return (
+    <>
 
       {m.result && (
         <Card className="mt-6 border-emerald-400/20">

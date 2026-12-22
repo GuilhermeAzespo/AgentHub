@@ -72,6 +72,7 @@ export const approvalKindLabel: Record<ApprovalKind, string> = {
   BUDGET: "Orçamento excedido",
   ITERATION_LIMIT: "Limite de iterações",
   BLOCKED: "Missão travada",
+  MERGE: "Entrega de código",
 };
 
 export const approvalStatusLabel: Record<ApprovalStatus, string> = {
@@ -83,4 +84,37 @@ export const approvalStatusLabel: Record<ApprovalStatus, string> = {
 export const missionAutonomyLabel: Record<MissionAutonomy, string> = {
   RESTRICTED: "Restrita — aprovo o plano antes da execução",
   SUPERVISED: "Supervisionada — só ações sensíveis pedem aprovação",
+};
+
+// ---------- entrega de código ----------
+
+export const deliveryStatusLabel: Record<string, string> = {
+  IN_PROGRESS: "Em andamento",
+  IN_REVIEW: "Aguardando revisão",
+  AWAITING_APPROVAL: "Aguardando sua aprovação",
+  MERGED: "Mesclada",
+  REJECTED: "Rejeitada",
+};
+
+export const deliveryStatusTone: Record<string, string> = {
+  IN_PROGRESS: "border-cyan-400/40 text-cyan-300",
+  IN_REVIEW: "border-violet-400/40 text-violet-300",
+  AWAITING_APPROVAL: "border-amber-400/50 bg-amber-400/10 text-amber-300",
+  MERGED: "border-emerald-400/40 text-emerald-300",
+  REJECTED: "border-rose-400/40 text-rose-300",
+};
+
+export const testStatusLabel: Record<string, { label: string; tone: string; icon: string }> = {
+  PASSED: { label: "passou", tone: "text-emerald-300", icon: "✓" },
+  FAILED: { label: "falhou", tone: "text-rose-300", icon: "✗" },
+  TIMEOUT: { label: "tempo esgotado", tone: "text-rose-300", icon: "⏱" },
+  SKIPPED: { label: "não executado", tone: "text-slate-400", icon: "⏭" },
+};
+
+export const prStatusLabel: Record<string, string> = {
+  DRAFT: "Pronto para abrir",
+  OPEN: "Aberto",
+  MERGED: "Mesclado",
+  CLOSED: "Fechado",
+  UNAVAILABLE: "Indisponível",
 };

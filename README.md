@@ -74,6 +74,9 @@ src/
     stubs.ts               pontos de integração Anthropic / OpenAI / local (não implementados)
     index.ts               fábrica pelo LLM_PROVIDER
   tools/executor.ts        executores de ferramentas (todos simulados nesta versão)
+  code/                    entrega de código: workspace no disco, diff (Myers), .zip/.patch,
+                           GitHub (REST), validação de caminhos, varredura de segredos,
+                           comandos permitidos, entrega simulada
   persistence/
     store.ts               interface Store (porta de persistência)
     prisma-store.ts        implementação PostgreSQL/Prisma
@@ -98,8 +101,10 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Escritório** (`/escritorio`, tela inicial após o login): escritório virtual em pixel art com uma sala por agente. Veja [Escritório virtual](#escritório-virtual).
 - **Dashboard** (`/`): missões ativas, tarefas em andamento, agentes trabalhando, custo acumulado, aprovações pendentes e atividade recente.
 - **Organograma** (`/equipe`): Atlas no topo, departamentos e agentes com status, ferramentas e tarefa atual.
-- **Nova missão** (`/missoes/nova`): objetivo, contexto, prazo, limite de custo, máximo de iterações e autonomia.
-- **Detalhe da missão** (`/missoes/[id]`): plano, tarefas, linha do tempo, mensagens entre agentes, execuções e custos, aprovações e resultado final. Atualiza ao vivo enquanto roda.
+- **Nova missão** (`/missoes/nova`): objetivo, contexto, prazo, limite de custo, máximo de iterações, autonomia e, para missões de desenvolvimento, repositório e branch base.
+- **Detalhe da missão** (`/missoes/[id]`): plano, tarefas, linha do tempo, mensagens entre agentes, execuções e custos, aprovações e resultado final. Atualiza ao vivo enquanto roda. Missões com repositório ganham a aba **Entrega de código**.
+- **Entregas** (`/entregas`): todas as entregas de código com status, missão, repositório, branch, testes e PR. Selo no menu quando há entrega em revisão ou aguardando você.
+- **Repositórios** (`/repositorios`): conectar repositório do GitHub ou criar projeto novo, com a lista de comandos permitidos de teste/build.
 - **Quadro de tarefas** (`/tarefas`): kanban (a fazer, fazendo, em revisão, aguardando aprovação, concluído), com filtros por missão, status e responsável (ficam na URL).
 - **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico.
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
@@ -167,13 +172,71 @@ Com o parâmetro, o relógio mostra a marca **hora simulada**. Ele só muda o vi
 
 Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática (sem nuvens nem estrelas piscando), mas a fase do dia continua correta. Balões e plaquinhas são posicionados por uma função pura ([src/office/labels.ts](src/office/labels.ts)) que evita sobreposição entre eles, sobre os personagens e sobre as mesas (testado nas escalas 2×, 3× e 4×). Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULAÇÃO**.
 
+## Entrega de código
+
+Missões de desenvolvimento entregam **código revisável**, não só texto. Ao criar a missão, escolha um repositório (GitHub ou projeto novo) e a branch base.
+
+**Fluxo**
+
+1. O AgentHub cria o **workspace isolado** da missão (pasta própria em `WORKSPACE_ROOT`) e a branch `agenthub/missao-<id>-<slug>`. A equipe nunca escreve na branch base.
+2. Atlas e Sofia planejam tarefas de desenvolvimento. Cada agente devolve arquivos num formato fixo (`<<<ARQUIVO caminho>>> … <<<FIM>>>`, `<<<REMOVER caminho>>>`, `COMMIT: mensagem`). O AgentHub valida e grava os arquivos e registra um **commit por tarefa**, com o agente como autor. No GitHub, o commit vai para a branch da missão.
+3. Kai escreve o código, Mia dados/scripts, Leo pesquisa e referências, Sofia o plano, Otto build/preview. Vera revisa cada tarefa.
+4. Com tudo pronto, a **Vera roda os comandos permitidos** (lint, testes, build) e revisa o diff completo. Ela registra o parecer: pontos aprovados, riscos e ajustes pedidos.
+   - Se pedir ajustes, ou se algum teste falhar, a entrega volta **automaticamente** para o Kai como tarefa `F1`, `F2`… com os comentários.
+   - O limite é de 3 rodadas. Depois disso, a decisão é sua, com os riscos à vista.
+5. Com o código aprovado, o fechamento acontece em três passos:
+   - Atlas consolida o resumo.
+   - O AgentHub roda a **varredura de segredos** e gera os artefatos `.zip` e `.patch`.
+   - Atlas escreve o título e a descrição do **pull request** e pede a **sua aprovação** (tipo `MERGE`).
+6. Você decide na aba **Entrega de código**:
+   - **Aprovar e mesclar.** Faz o merge do PR no GitHub. Num projeto novo, incorpora a entrega como base das próximas missões.
+   - **Pedir ajustes.** O comentário vira tarefa do Kai, e a entrega volta para a Vera e depois para você.
+   - **Rejeitar entrega.** A missão é encerrada sem merge.
+
+   Ficam registrados quem decidiu, quando e o comentário. O merge só acontece com os testes passando ou com o seu **aceite explícito do risco**, que também fica registrado.
+
+**Aba “Entrega de código”** (sub-abas, para não despejar tudo numa tela):
+
+| Sub-aba | O que mostra |
+|---|---|
+| Resumo | Pedido, o que foi feito, agentes, branch, status, custo, parecer da Vera e os botões de decisão. |
+| Arquivos e diff | Lista com tipo (novo, modificado, removido), +/− e autor. Diff com realce de sintaxe e linhas numeradas, em modo unificado ou lado a lado. |
+| Código | Árvore de arquivos do workspace, somente leitura. |
+| Commits | Hash curto, mensagem, agente e horário. Cada commit abre o próprio diff. |
+| Testes e build | Comando, status, duração e resumo, com o log completo. As falhas ficam em destaque. |
+| Preview | Quando há página estática (`index.html`, `public/` ou `dist/`). Sem preview, a aba diz isso claramente. |
+| Artefatos | Download do `.zip` e do `.patch`, com tamanho e sha256. |
+| Pull request | Botão para abrir o PR, número, link, status e checks do GitHub. Sem GitHub, o PR aparece como indisponível, com o motivo. |
+
+**Segurança**
+
+- O token do GitHub fica só no servidor (`GITHUB_TOKEN`): nunca no navegador, no banco ou na tela.
+- Os caminhos passam por validação: sem `..`, sem caminho absoluto, sem `.git`, sem `node_modules` e sem links simbólicos.
+- Arquivos sensíveis são bloqueados: `.env*` (exceto `.env.example`), `Github`, chaves, certificados e credenciais.
+- Arquivos com cara de segredo são recusados na hora da escrita, e a entrega passa por mais uma varredura antes de gerar os artefatos.
+- Os comandos de teste e build saem só da lista do repositório. Rodam sem shell, com timeout, limite de saída e ambiente limpo, e a execução real fica desligada por padrão (veja [docs/deploy-easypanel.md](docs/deploy-easypanel.md#execução-de-testes-e-build)).
+- O preview roda num iframe com CSP `sandbox` (origem opaca): sem cookies do AgentHub, sem acesso à API e sem rede externa.
+
+**Sem GitHub configurado**, tudo continua funcionando localmente: diff, commits, testes, `.zip`, `.patch` e aprovação. O PR aparece como indisponível, com o motivo.
+
+**No escritório virtual**, um selo discreto (⧉) aparece na plaquinha do Atlas e da Vera quando há entrega em revisão ou aguardando você.
+
+**Modo simulação:** em `/entregas`, o botão **Gerar entrega de exemplo** cria uma missão “Landing page de lançamento” num projeto de exemplo. Os agentes entregam:
+
+- uma página estática com formulário;
+- a validação, com 4 testes em `node --test`;
+- um script de métricas;
+- os scripts de lint e build.
+
+A Vera devolve a 1ª versão do Kai, ele acrescenta os testes, e os comandos aparecem como passando (marcados SIMULADO). O preview e os downloads são reais. É um projeto de verdade: com `WORKSPACE_EXEC_ENABLED=true`, os comandos rodam de fato, e o teste automatizado `tests/code-delivery.test.ts` faz isso.
+
 ## Componentes de formulário
 
 Nenhum `<select>` ou `<input type="date">` nativo: [src/components/form/](src/components/form/) tem `Select`, `DatePicker` (pt-BR, `dd/mm/aaaa`, hoje e selecionado destacados, Limpar/Hoje, mín./máx.), `DropdownMenu`, `Checkbox` e `RadioCard`. Todos funcionam pelo teclado, seguem os padrões ARIA (combobox/listbox, grid, menu), abrem num portal que vira para cima quando falta espaço e fecham com Esc ou clique fora. Os valores continuam os mesmos para o formulário (input oculto com o `name`; datas em `yyyy-mm-dd`).
 
 ## API
 
-Todas as rotas exigem sessão, exceto `/api/health` e `/api/auth/login`.
+Todas as rotas exigem sessão, exceto `/api/health`, `/api/auth/login` e `/api/preview/:chave/*` (preview isolado, acessado pela chave aleatória do workspace).
 
 | Método | Rota | Descrição |
 |---|---|---|
@@ -185,13 +248,22 @@ Todas as rotas exigem sessão, exceto `/api/health` e `/api/auth/login`.
 | POST | `/api/missions/:id/run` | inicia ou retoma |
 | POST | `/api/missions/:id/cancel` | cancela |
 | POST | `/api/approvals/:id` | `{ "decision": "APPROVED" \| "REJECTED", "note"?: string }` |
+| POST | `/api/repositories` | conecta repositório do GitHub ou cria projeto novo (com comandos permitidos) |
+| PATCH/DELETE | `/api/repositories/:id` | atualiza comandos / remove (se nenhuma missão usa) |
+| POST | `/api/deliveries/:id/decision` | `{ "action": "merge" \| "changes" \| "reject", "note"?, "acceptRisk"? }` |
+| POST | `/api/deliveries/:id/pull-request` | `{ "action": "open" \| "refresh" }` (abre o PR ou atualiza status e checks) |
+| GET | `/api/deliveries/:id/artifacts/zip\|patch` | download dos artefatos |
+| GET | `/api/deliveries/:id/file?path=` | conteúdo de um arquivo do workspace (somente leitura) |
+| GET | `/api/deliveries/:id/tests/:runId` | log completo de um comando |
+| POST | `/api/deliveries/demo` | modo simulação: cria e roda a entrega de exemplo |
 
 ## Como funciona o mock
 
 O `MockProvider` ([src/providers/mock.ts](src/providers/mock.ts)) não chama nenhuma IA. Ele responde de forma determinística conforme o propósito da chamada:
 
-- **plan**: gera 5 tarefas. Pesquisa (Leo) e dados (Mia) rodam **em paralelo**; depois vem a implementação (Kai), ou a proposta (Sofia) se o objetivo não falar de software; em seguida a consolidação (Sofia) e o envio (Otto, com `send_message`, que é **sensível** e pede sua aprovação).
-- **execute**: texto marcado `[SIMULADO]`.
+- **plan**: gera 5 tarefas. Pesquisa (Leo) e dados (Mia) rodam **em paralelo**; depois vem a implementação (Kai), ou a proposta (Sofia) se o objetivo não falar de software; em seguida a consolidação (Sofia) e o envio (Otto, com `send_message`, que é **sensível** e pede sua aprovação). Em missão com repositório, o plano é de desenvolvimento (pesquisa, plano técnico, implementação, métricas, build/preview).
+- **execute**: texto marcado `[SIMULADO]`; em missão com repositório, devolve também os arquivos do projeto de exemplo.
+- **code_review**: parecer simulado da Vera sobre o diff (pede ajustes se algum teste falhar).
 - **review**: Vera **devolve a 1ª entrega da tarefa T3** para demonstrar o ciclo de correção e aprova o resto.
 - **consolidate**: relatório final marcado como simulado.
 
@@ -228,6 +300,10 @@ Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pede
 | `TASK_TIMEOUT_MS` | não | `60000` | Timeout por chamada de agente. |
 | `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas, o "hoje" do calendário e o custo do dia. |
 | `LOCAL_LLM_BASE_URL` | se `local` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI. |
+| `GITHUB_TOKEN` | não | — | Token do GitHub (segredo, só no servidor) para branch, commits, PR, checks e merge. Vazio = entrega local com `.zip`/`.patch`. |
+| `WORKSPACE_ROOT` | não | `./.workspaces` (imagem: `/data/workspaces`) | Pasta dos workspaces. No Easypanel, monte um volume persistente nela. |
+| `WORKSPACE_EXEC_ENABLED` | não | `false` | `true` executa de verdade os comandos permitidos neste container (veja os riscos no guia de deploy). |
+| `WORKSPACE_EXEC_TIMEOUT_MS` | não | `120000` | Tempo máximo de cada comando de teste/build. |
 
 Nenhum segredo fica no código, no repositório ou na imagem. Os valores vêm do ambiente ([.env.example](.env.example) documenta todos).
 

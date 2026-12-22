@@ -2,6 +2,7 @@
 // determinísticas a partir dos "hints" para que o fluxo completo
 // (planejar → delegar → executar → revisar → entregar) rode sem chave de API.
 import type { MissionPlan, PlannedTask } from "@/domain/types";
+import { mockCodeOutput, mockCodeReview } from "@/code/mock-code";
 import { approxTokens, estimateCostUsd } from "./pricing";
 import type { LLMProvider, LLMRequest, LLMResponse } from "./types";
 
@@ -42,8 +43,25 @@ export class MockProvider implements LLMProvider {
     const h = req.hints ?? {};
     switch (req.purpose) {
       case "plan":
-        return JSON.stringify(buildMockPlan(String(h.title ?? ""), String(h.objective ?? "")));
+        return JSON.stringify(
+          h.code ? buildMockCodePlan(String(h.title ?? ""), String(h.objective ?? "")) : buildMockPlan(String(h.title ?? ""), String(h.objective ?? "")),
+        );
+      case "code_review":
+        return JSON.stringify(
+          mockCodeReview({ round: Number(h.round ?? 1), testsFailed: Boolean(h.testsFailed), files: Array.isArray(h.files) ? (h.files as string[]) : [] }),
+        );
       case "execute": {
+        if (h.code) {
+          return mockCodeOutput({
+            agentSlug: String(h.agentSlug ?? ""),
+            taskKey: String(h.taskKey ?? ""),
+            taskTitle: String(h.taskTitle ?? ""),
+            missionTitle: String(h.missionTitle ?? ""),
+            objective: String(h.objective ?? ""),
+            attempt: Number(h.attempt ?? 1),
+            reviewNotes: (h.reviewNotes as string | null) ?? null,
+          });
+        }
         const notes = h.reviewNotes ? `\nCorreções aplicadas conforme revisão: ${h.reviewNotes}` : "";
         return (
           `[SIMULADO] ${h.agentName ?? "Agente"} executou "${h.taskTitle ?? "tarefa"}" (tentativa ${h.attempt ?? 1}).\n` +
@@ -74,6 +92,13 @@ export class MockProvider implements LLMProvider {
           "## O que foi feito",
           ...results.map((r) => `- **${r.title}** — ${r.agent}`),
           "",
+          ...(h.code
+            ? [
+                "## Entrega de código",
+                "Arquivos, diff, commits, testes e artefatos estão na aba **Entrega de código**. O merge depende da sua aprovação.",
+                "",
+              ]
+            : []),
           "## Observações",
           "Este resultado foi gerado pelo MockProvider. Conecte um provedor real (LLM_PROVIDER) para obter conteúdo de verdade.",
         ].join("\n");
@@ -152,6 +177,66 @@ export function buildMockPlan(title: string, objective: string): MissionPlan {
     summary: `[SIMULADO] Plano em ${tasks.length} tarefas: pesquisa e dados em paralelo, ${
       isSoftware ? "implementação técnica" : "proposta"
     }, consolidação e envio (com aprovação humana).`,
+    tasks,
+  };
+}
+
+/** Plano simulado de missão de DESENVOLVIMENTO (com workspace de código). */
+export function buildMockCodePlan(title: string, objective: string): MissionPlan {
+  const tasks: PlannedTask[] = [
+    {
+      key: "T1",
+      title: "Pesquisar referências técnicas",
+      description: `Levantar referências de implementação para: ${objective}`,
+      acceptanceCriteria: "docs/referencias.md com referências e a decisão técnica.",
+      assignee: "leo",
+      dependsOn: [],
+      tool: "web_search",
+      priority: 1,
+    },
+    {
+      key: "T2",
+      title: "Plano técnico e critérios de pronto",
+      description: "Definir etapas, responsáveis e o que precisa passar para a entrega estar pronta.",
+      acceptanceCriteria: "docs/plano-tecnico.md e README com os comandos do projeto.",
+      assignee: "sofia",
+      dependsOn: [],
+      tool: "write_memory",
+      priority: 1,
+    },
+    {
+      key: "T3",
+      title: "Implementar a página e a validação",
+      description: "Escrever HTML, CSS e JavaScript da página e a validação do formulário, com testes.",
+      acceptanceCriteria: "Código revisável e testes automatizados cobrindo a validação.",
+      assignee: "kai",
+      dependsOn: ["T1", "T2"],
+      tool: "code_sandbox",
+      priority: 1,
+    },
+    {
+      key: "T4",
+      title: "Script de métricas de conversão",
+      description: "Criar os dados de exemplo e o script que calcula a conversão.",
+      acceptanceCriteria: "scripts/metricas.mjs roda e imprime a conversão.",
+      assignee: "mia",
+      dependsOn: ["T1"],
+      tool: "data_analysis",
+      priority: 2,
+    },
+    {
+      key: "T5",
+      title: "Scripts de lint, teste, build e preview",
+      description: "Configurar os comandos do projeto e garantir o preview da página.",
+      acceptanceCriteria: "npm run lint, npm test e npm run build configurados.",
+      assignee: "otto",
+      dependsOn: ["T3"],
+      tool: null,
+      priority: 2,
+    },
+  ];
+  return {
+    summary: `[SIMULADO] Plano de desenvolvimento em ${tasks.length} tarefas para "${title}": pesquisa e plano em paralelo, implementação com testes, métricas, build/preview; Vera revisa o diff e roda os testes antes da sua aprovação.`,
     tasks,
   };
 }

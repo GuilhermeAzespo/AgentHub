@@ -12,7 +12,7 @@ export default async function ApprovalsPage() {
     <>
       <PageHeader
         title="Aprovações"
-        subtitle="Ações sensíveis, planos, estouros de orçamento e missões travadas esperam sua decisão aqui. Nada sensível é executado sem aprovação."
+        subtitle="Ações sensíveis, planos, estouros de orçamento, missões travadas e entregas de código esperam sua decisão aqui. Nada sensível é executado nem mesclado sem aprovação."
       />
       {pending.length === 0 ? (
         <Empty>Nenhuma aprovação pendente.</Empty>
@@ -40,7 +40,13 @@ export default async function ApprovalsPage() {
                 </Link>
                 {a.task && <span>tarefa {a.task.key}</span>}
               </div>
-              <ApprovalActions approvalId={a.id} />
+              {a.kind === "MERGE" ? (
+                <Link href={`/missoes/${a.mission.id}?aba=entrega`} className="btn-primary mt-4 inline-flex">
+                  Revisar entrega (diff, testes, preview)
+                </Link>
+              ) : (
+                <ApprovalActions approvalId={a.id} />
+              )}
             </div>
           ))}
         </div>

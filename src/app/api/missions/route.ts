@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getOrchestrator, runInBackground } from "@/lib/runtime";
+import { getCodeDelivery, getOrchestrator, providerInfo, runInBackground } from "@/lib/runtime";
+import { prisma } from "@/persistence/db";
+import { validBranchName } from "@/code/github";
 import { isResponse, requireApiUser } from "@/auth/guard";
 import { addDays, parseISO, todayISO } from "@/components/form/date-utils";
 
@@ -21,6 +23,14 @@ const schema = z.object({
   maxIterations: z.number().int().min(1).max(200).default(20),
   autonomy: z.enum(["RESTRICTED", "SUPERVISED"]).default("SUPERVISED"),
   start: z.boolean().default(true),
+  /** missão de desenvolvimento: repositório e branch base */
+  repositoryId: z.string().trim().max(40).nullish(),
+  baseBranch: z
+    .string()
+    .trim()
+    .max(200)
+    .nullish()
+    .refine((v) => !v || validBranchName(v), "Nome de branch base inválido"),
 });
 
 export async function POST(req: Request) {
@@ -31,8 +41,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join("; ") }, { status: 400 });
   }
   try {
-    const { start, ...input } = parsed.data;
+    const { start, repositoryId, baseBranch, ...input } = parsed.data;
     const mission = await getOrchestrator().createMission(input);
+    if (repositoryId) {
+      try {
+        await getCodeDelivery().createWorkspace({
+          missionId: mission.id,
+          title: mission.title,
+          repositoryId,
+          baseBranch,
+          isSimulated: providerInfo().isMock,
+        });
+      } catch (e) {
+        // Sem workspace a missão de código não faz sentido: desfaz e explica.
+        await prisma.mission.delete({ where: { id: mission.id } }).catch(() => undefined);
+        return NextResponse.json({ error: `Não foi possível preparar o workspace: ${(e as Error).message}` }, { status: 400 });
+      }
+    }
     if (start) runInBackground(mission.id);
     return NextResponse.json({ id: mission.id }, { status: 201 });
   } catch (e) {

@@ -10,6 +10,8 @@ const NAV = [
   { href: "/equipe", label: "Organograma", icon: "◎" },
   { href: "/missoes", label: "Missões", icon: "➤" },
   { href: "/tarefas", label: "Quadro de tarefas", icon: "▦" },
+  { href: "/entregas", label: "Entregas", icon: "⧉" },
+  { href: "/repositorios", label: "Repositórios", icon: "⌥" },
   { href: "/aprovacoes", label: "Aprovações", icon: "✓" },
   { href: "/atividade", label: "Atividade", icon: "≡" },
 ];
@@ -56,7 +58,7 @@ function UserMenu({ user, compact = false }: { user: UserInfo; compact?: boolean
   );
 }
 
-export function Sidebar({ pendingApprovals, user }: { pendingApprovals: number; user: UserInfo }) {
+export function Sidebar({ pendingApprovals, deliveries = 0, user }: { pendingApprovals: number; deliveries?: number; user: UserInfo }) {
   const path = usePathname();
   return (
     <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-white/[0.06] bg-navy-950/80 px-4 py-6 lg:flex">
@@ -85,6 +87,14 @@ export function Sidebar({ pendingApprovals, user }: { pendingApprovals: number; 
               {item.href === "/aprovacoes" && pendingApprovals > 0 && (
                 <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-300">
                   {pendingApprovals}
+                </span>
+              )}
+              {item.href === "/entregas" && deliveries > 0 && (
+                <span
+                  className="rounded-full bg-violet-400/20 px-2 py-0.5 text-[11px] font-bold text-violet-200"
+                  title="Entregas aguardando revisão ou sua aprovação"
+                >
+                  {deliveries}
                 </span>
               )}
             </Link>

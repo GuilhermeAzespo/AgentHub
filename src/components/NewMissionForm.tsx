@@ -3,11 +3,22 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { DatePicker } from "./form/DatePicker";
 import { RadioCard } from "./form/Choice";
+import { Select } from "./form/Select";
 
-export function NewMissionForm() {
+export interface RepoOption {
+  id: string;
+  name: string;
+  kind: "GITHUB" | "NEW_PROJECT";
+  defaultBranch: string;
+}
+
+export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: { repositories?: RepoOption[]; defaultRepositoryId?: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [repoId, setRepoId] = useState(defaultRepositoryId);
+  const repo = repositories.find((r) => r.id === repoId) ?? null;
+  const [baseBranch, setBaseBranch] = useState(repo?.defaultBranch ?? "");
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,6 +34,8 @@ export function NewMissionForm() {
       maxIterations: Number(f.get("maxIterations")),
       autonomy: f.get("autonomy"),
       start: true,
+      repositoryId: repoId || null,
+      baseBranch: repoId && repo?.kind === "GITHUB" ? baseBranch.trim() || null : null,
     };
     try {
       const res = await fetch("/api/missions", {
@@ -54,6 +67,49 @@ export function NewMissionForm() {
         <label className="label" htmlFor="context">Contexto</label>
         <textarea id="context" name="context" rows={3} maxLength={8000} className="input"
           placeholder="Restrições, público, links, decisões já tomadas..." />
+      </div>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div className="grid gap-2">
+          <label className="label" id="repo-label">Repositório (missão de código)</label>
+          <Select
+            aria-labelledby="repo-label"
+            value={repoId}
+            onChange={(v) => {
+              setRepoId(v);
+              setBaseBranch(repositories.find((r) => r.id === v)?.defaultBranch ?? "");
+            }}
+            options={[
+              { value: "", label: "Sem repositório", description: "Missão comum: o resultado é um texto." },
+              ...repositories.map((r) => ({
+                value: r.id,
+                label: r.name,
+                description: r.kind === "GITHUB" ? `GitHub · base ${r.defaultBranch}` : "Projeto novo no AgentHub",
+              })),
+            ]}
+          />
+          {repositories.length === 0 && (
+            <p className="text-xs text-slate-500">
+              Nenhum repositório conectado. <a href="/repositorios" className="text-cyan-300 hover:underline">Conectar</a>
+            </p>
+          )}
+        </div>
+        <div className="grid gap-2">
+          <label className="label" htmlFor="baseBranch">Branch base</label>
+          <input
+            id="baseBranch"
+            className="input"
+            value={repo?.kind === "GITHUB" ? baseBranch : repo ? "main (projeto no AgentHub)" : ""}
+            onChange={(e) => setBaseBranch(e.target.value)}
+            disabled={!repo || repo.kind !== "GITHUB"}
+            maxLength={200}
+            placeholder={repo ? "" : "Escolha um repositório"}
+          />
+          {repo && (
+            <p className="text-xs text-slate-500">
+              Os agentes trabalham numa branch própria da missão (<code>agenthub/missao-…</code>), nunca direto na base. Só você aprova o merge.
+            </p>
+          )}
+        </div>
       </div>
       <div className="grid gap-5 sm:grid-cols-3">
         <div className="grid gap-2">

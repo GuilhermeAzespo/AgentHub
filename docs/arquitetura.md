@@ -48,12 +48,17 @@
 - **Event**: log cronológico de tudo (tela de Atividade).
 - **Memory**: conhecimento compartilhado (escopos `CORPORATE`, `MISSION`, `AGENT`). O plano e o resultado final de cada missão são gravados aqui.
 - **User** / **Session** / **LoginAttempt**: usuários do painel (hash scrypt), sessões (só o hash SHA-256 do token) e tentativas de login para o limite por e-mail e por IP.
+- **Entrega de código:** `Repository` 1─N `MissionWorkspace` 1─1 `Mission`.
+  - **Repository**: GitHub `owner/repo`, ou projeto novo, com os comandos permitidos. Não guarda o token.
+  - **MissionWorkspace**: branch da missão, branch base, sha base e atual, status da entrega, preview, rodadas de revisão e quem decidiu.
+  - Cada workspace tem: `CodeChange` (estado de cada arquivo contra a base: tipo, +/−, diff e agente autor), `Commit` (um por tarefa: mensagem, autor, arquivos e patch), `TestRun` (comando, status, duração, resumo e log, por rodada), `CodeReview` (parecer da Vera: veredito, pontos aprovados, riscos e ajustes), `Artifact` (`.zip` e `.patch`, com tamanho e sha256) e `PullRequest` (título e descrição do Atlas, número, URL, status, checks ou motivo de indisponibilidade).
+  - A aprovação do usuário reaproveita `Approval`, com o tipo novo `MERGE`.
 
 ## Autenticação
 
 ```
 navegador ──cookie ah_session──▶ middleware (Edge)
-                                   ├─ rota pública (/login, /api/health, /api/auth/login) ─▶ segue
+                                   ├─ rota pública (/login, /api/health, /api/auth/login, /api/preview) ─▶ segue
                                    ├─ sem cookie ─▶ página: 307 /login?next=…   API: 401
                                    └─ com cookie ─▶ página/rota
                                                      └─ requireUser / requireApiUser
@@ -109,8 +114,31 @@ Não há estado próprio da animação: cada snapshot recalcula o visual de cada
 | `BUDGET` | custo ou tokens ≥ limite | limite × 1,5 e retoma | missão FAILED |
 | `ITERATION_LIMIT` | iterações ≥ máximo | + iterações e retoma | missão FAILED |
 | `BLOCKED` | plano inválido, tarefas esgotaram tentativas, erro inesperado | tenta de novo as tarefas com falha (ou replaneja) | missão FAILED |
+| `MERGE` | entrega de código revisada pela Vera | **mesclar** (exige testes passando ou aceite do risco) → COMPLETED | **pedir ajustes** (vira tarefa `F<n>` do Kai, retoma) ou **rejeitar** (CANCELLED) |
 
 Depois de decidida a última aprovação pendente, a missão vai para `PAUSED` e a API a retoma automaticamente.
+
+### Entrega de código
+
+```
+ missão com repositório ─▶ MissionWorkspace (pasta própria + branch agenthub/missao-<id>-<slug>)
+ executar tarefa ─▶ agente devolve <<<ARQUIVO>>> / <<<REMOVER>>> / COMMIT:
+     └─ applyTaskOutput: checkPath (sem .., absoluto, .git, sensíveis) → varredura de segredos
+        → grava no workspace → Commit (+ commit na branch no GitHub) → recalcula CodeChange
+ tudo DONE ─▶ finishCode
+     ├─ Vera: runChecks (comandos permitidos; real / simulado / "não executado") + revisão do diff
+     ├─ ajustes ou teste falhando (até 3 rodadas) ─▶ tarefa F<n> para o Kai ─▶ volta ao loop
+     └─ aprovado ─▶ Atlas consolida ─▶ prepareDelivery (varredura, .zip/.patch, texto do PR)
+                    ─▶ aprovação MERGE ─▶ AWAITING_APPROVAL
+```
+
+O motor conversa com a entrega só pela porta `CodeDeliveryPort` ([src/code/port.ts](../src/code/port.ts)). Em produção, `PrismaCodeDelivery` ([src/code/delivery.ts](../src/code/delivery.ts)) usa Prisma, o disco (`WorkspaceFS`) e a API REST do GitHub (`GitHubClient`, sem `git` na imagem e com o token só no cabeçalho). Nos testes, uma implementação em memória exercita o fluxo completo. O diff é gerado com Myers ([src/code/diff.ts](../src/code/diff.ts)); o `.zip` e a leitura do tarball usam só `zlib` do Node.
+
+**Isolamento:**
+
+- Caminhos são validados em dois níveis: na string (`checkPath`) e no disco (`resolveSafe`, que recusa caminho fora da raiz e qualquer link simbólico no meio).
+- Os comandos rodam sem shell, com ambiente limpo, timeout, limite de saída e morte da árvore de processos.
+- O preview é servido com CSP `sandbox` (origem opaca), por uma chave aleatória no caminho e sem cookies.
 
 ### Proteções contra loop e custo
 

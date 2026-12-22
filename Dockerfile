@@ -40,6 +40,10 @@ ENV NODE_ENV=production \
 
 RUN addgroup -S -g 1001 nodejs && adduser -S -u 1001 -G nodejs nextjs
 
+# Workspaces das missões de código (monte um VOLUME persistente aqui no Easypanel).
+ENV WORKSPACE_ROOT=/data/workspaces
+RUN mkdir -p /data/workspaces && chown -R nextjs:nodejs /data
+
 # Servidor standalone do Next.js + arquivos estáticos
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static

@@ -43,6 +43,13 @@ services:
       # ANTHROPIC_API_KEY / OPENAI_API_KEY: defina num arquivo .env local, nunca aqui.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Entrega de código: token do GitHub só no .env local (opcional).
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      WORKSPACE_ROOT: /data/workspaces
+      WORKSPACE_EXEC_ENABLED: ${WORKSPACE_EXEC_ENABLED:-false}
+    volumes:
+      - workspaces:/data/workspaces
 
 volumes:
   pgdata:
+  workspaces:

@@ -2,6 +2,7 @@
 // para provedores reais; o MockProvider ignora o texto e usa os hints.
 import { z } from "zod";
 import type { AgentProfile, MissionPlan, MissionRecord, TaskRecord, ToolInfo } from "@/domain/types";
+import { FILE_FORMAT_INSTRUCTIONS } from "@/code/blocks";
 
 export function agentSystemPrompt(agent: AgentProfile): string {
   return [
@@ -13,7 +14,7 @@ export function agentSystemPrompt(agent: AgentProfile): string {
   ].join("\n");
 }
 
-export function planPrompt(mission: MissionRecord, team: AgentProfile[], tools: ToolInfo[]): string {
+export function planPrompt(mission: MissionRecord, team: AgentProfile[], tools: ToolInfo[], hasWorkspace = false): string {
   const teamList = team
     .filter((a) => !a.isOrchestrator)
     .map((a) => `- ${a.slug}: ${a.name}, ${a.role} — ${a.specialty}. Ferramentas: ${a.tools.join(", ")}`)
@@ -32,6 +33,9 @@ export function planPrompt(mission: MissionRecord, team: AgentProfile[], tools: 
     "Ferramentas:",
     toolList,
     "",
+    hasWorkspace
+      ? "Esta é uma missão de DESENVOLVIMENTO com workspace e branch próprios: cada tarefa deve produzir arquivos do projeto (código, testes, scripts, docs). Kai escreve o código, Mia dados/scripts, Leo pesquisa e referências, Sofia o plano, Otto build e preview. A Vera revisa o diff e roda os testes no final."
+      : "",
     "Quebre a missão em tarefas. Tarefas independentes não devem depender umas das outras (rodam em paralelo).",
     "Atribua cada tarefa a um agente cujo cargo permita a ferramenta escolhida.",
     'Responda APENAS com JSON no formato: {"summary": string, "tasks": [{"key": "T1", "title": string, "description": string, "acceptanceCriteria": string, "assignee": slug, "dependsOn": [keys], "tool": slug|null, "priority": 1-3}]}',
@@ -40,8 +44,17 @@ export function planPrompt(mission: MissionRecord, team: AgentProfile[], tools: 
     .join("\n");
 }
 
-export function executePrompt(mission: MissionRecord, task: TaskRecord, deps: TaskRecord[], tool: ToolInfo | null): string {
+export function executePrompt(
+  mission: MissionRecord,
+  task: TaskRecord,
+  deps: TaskRecord[],
+  tool: ToolInfo | null,
+  workspace: { branch: string; files: string[] } | null = null,
+): string {
   return [
+    workspace
+      ? `${FILE_FORMAT_INSTRUCTIONS}\nBranch da missão: ${workspace.branch}\nArquivos atuais do projeto:\n${workspace.files.slice(0, 300).join("\n")}`
+      : "",
     `Missão: ${mission.title} — ${mission.objective}`,
     `Sua tarefa: ${task.title}`,
     task.description,
@@ -71,6 +84,39 @@ export function consolidatePrompt(mission: MissionRecord, tasks: TaskRecord[]): 
     ...tasks.map((t) => `### ${t.title} (${t.status})\n${t.output ?? "(sem entrega)"}`),
     "Escreva um resumo executivo em Markdown: o que foi feito, resultado, riscos e próximos passos.",
   ].join("\n\n");
+}
+
+export function codeReviewPrompt(
+  mission: MissionRecord,
+  material: { patch: string; files: string[]; additions: number; deletions: number },
+  checks: { command: string; status: string; summary: string }[],
+): string {
+  const patch = material.patch.length > 60_000 ? material.patch.slice(0, 60_000) + "\n… (diff truncado)" : material.patch;
+  return [
+    `Revise o código entregue na missão "${mission.title}".`,
+    `Objetivo: ${mission.objective}`,
+    `Arquivos: ${material.files.length} (+${material.additions} −${material.deletions})`,
+    "Testes e build:",
+    checks.length ? checks.map((c) => `- ${c.command}: ${c.status} — ${c.summary}`).join("\n") : "- nenhum comando configurado",
+    "Diff:",
+    patch,
+    'Responda APENAS com JSON: {"approved": boolean, "summary": string, "approvedPoints": [string], "risks": [string], "requestedChanges": [string]}',
+    "Peça ajustes (approved=false) se houver bug, teste falhando, segredo no código ou algo fora do escopo.",
+  ].join("\n\n");
+}
+
+const codeReviewSchema = z.object({
+  approved: z.boolean(),
+  summary: z.string().default(""),
+  approvedPoints: z.array(z.string()).default([]),
+  risks: z.array(z.string()).default([]),
+  requestedChanges: z.array(z.string()).default([]),
+});
+
+export type CodeReviewVerdict = z.infer<typeof codeReviewSchema>;
+
+export function parseCodeReview(text: string): CodeReviewVerdict {
+  return codeReviewSchema.parse(extractJson(text));
 }
 
 // ---------- parsing das respostas ----------

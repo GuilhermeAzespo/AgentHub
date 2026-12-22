@@ -19,12 +19,15 @@ import { TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/typ
 import type { LLMProvider, LLMPurpose } from "@/providers/types";
 import type { Store } from "@/persistence/store";
 import { getToolExecutor } from "@/tools/executor";
+import { MAX_REVIEW_ROUNDS, type CodeDeliveryPort, type WorkspaceInfo } from "@/code/port";
 import { checkMissionGuards, TimeoutError, withTimeout, type GuardViolation } from "./guards";
 import { approvalRequiredForTool, canUseTool } from "./policy";
 import {
   agentSystemPrompt,
+  codeReviewPrompt,
   consolidatePrompt,
   executePrompt,
+  parseCodeReview,
   parsePlan,
   parseReview,
   planPrompt,
@@ -52,6 +55,8 @@ interface Ctx {
 
 type CallResult = { ok: true; text: string } | { ok: false; error: string; timeout: boolean };
 
+export type DeliveryAction = "merge" | "changes" | "reject";
+
 export interface DecisionResult {
   approval: ApprovalRecord;
   mission: MissionRecord;
@@ -78,6 +83,8 @@ export class Orchestrator {
     private readonly store: Store,
     private readonly provider: LLMProvider,
     private readonly opts: OrchestratorOptions = {},
+    /** Entrega de código (missões com workspace). Opcional: sem ela o fluxo é o de sempre. */
+    private readonly code: CodeDeliveryPort | null = null,
   ) {
     this.taskTimeoutMs = opts.taskTimeoutMs ?? 60_000;
     this.maxAttempts = opts.maxAttemptsPerTask ?? 3;
@@ -124,10 +131,13 @@ export class Orchestrator {
     note?: string,
     /** quem decidiu (e-mail do usuário), registrado na atividade */
     actor?: string,
+    /** só para entregas de código (MERGE) */
+    opts: { action?: DeliveryAction; acceptRisk?: boolean } = {},
   ): Promise<DecisionResult> {
     const approval = await this.store.getApproval(approvalId);
     if (!approval) throw new Error("Aprovação não encontrada");
     if (approval.status !== "PENDING") throw new Error("Esta aprovação já foi decidida");
+    if (approval.kind === "MERGE") return this.decideDelivery(approval, decision, note, actor, opts);
     const updated = await this.store.updateApproval(approvalId, {
       status: decision,
       decisionNote: note?.trim() || null,
@@ -205,6 +215,64 @@ export class Orchestrator {
     return { approval: updated, mission, resume };
   }
 
+  /**
+   * Aprovar e mesclar | Pedir ajustes (vira tarefa) | Rejeitar entrega.
+   * Merge só com testes passando ou com aceite explícito do risco.
+   */
+  private async decideDelivery(
+    approval: ApprovalRecord,
+    decision: "APPROVED" | "REJECTED",
+    note: string | undefined,
+    actor: string | undefined,
+    opts: { action?: DeliveryAction; acceptRisk?: boolean },
+  ): Promise<DecisionResult> {
+    if (!this.code) throw new Error("Entrega de código indisponível neste servidor.");
+    const missionId = approval.missionId;
+    const action: DeliveryAction = opts.action ?? (decision === "APPROVED" ? "merge" : "reject");
+    const p = approval.payload ?? {};
+    const cleanNote = note?.trim() || null;
+    const who = actor ?? "usuário";
+
+    if (action === "merge") {
+      if (p.blocked) throw new Error(`A entrega está bloqueada: ${String(p.blocked)}`);
+      if (!p.testsPassing && !opts.acceptRisk) {
+        throw new Error("Os testes não passaram (ou não rodaram). Para mesclar mesmo assim, marque o aceite do risco.");
+      }
+      // Merge primeiro: se o GitHub recusar, a aprovação continua pendente.
+      const { detail } = await this.code.merge({ missionId, actor: who, note: cleanNote, acceptRisk: !p.testsPassing && !!opts.acceptRisk });
+      const updated = await this.store.updateApproval(approval.id, {
+        status: "APPROVED",
+        decisionNote: [!p.testsPassing ? "Risco aceito: testes não passaram." : null, cleanNote].filter(Boolean).join(" ") || null,
+        decidedAt: new Date(),
+      });
+      await this.store.addEvent({
+        missionId,
+        type: "DELIVERY_MERGED",
+        summary: `Entrega aprovada por ${who}. ${detail}`,
+        data: { by: who, note: cleanNote, acceptRisk: !p.testsPassing && !!opts.acceptRisk },
+      });
+      const mission = await this.store.updateMission(missionId, { status: "COMPLETED", completedAt: new Date() });
+      return { approval: updated, mission, resume: false };
+    }
+
+    if (action === "changes") {
+      if (!cleanNote || cleanNote.length < 3) throw new Error("Descreva os ajustes que você quer (o comentário vira a tarefa do Kai).");
+      const updated = await this.store.updateApproval(approval.id, { status: "REJECTED", decisionNote: `Ajustes pedidos: ${cleanNote}`, decidedAt: new Date() });
+      await this.code.requestChanges({ missionId, actor: who, note: cleanNote });
+      const ctx = await this.loadContext();
+      await this.createFixTask(missionId, ctx, `Ajustes pedidos por ${who}:\n${cleanNote}`, "pedido do usuário");
+      await this.store.addEvent({ missionId, type: "DELIVERY_CHANGES_REQUESTED", summary: `${who} pediu ajustes na entrega: ${cleanNote}`, data: { by: who } });
+      const mission = await this.store.updateMission(missionId, { status: "PAUSED" });
+      return { approval: updated, mission, resume: true };
+    }
+
+    const updated = await this.store.updateApproval(approval.id, { status: "REJECTED", decisionNote: cleanNote, decidedAt: new Date() });
+    await this.code.reject({ missionId, actor: who, note: cleanNote });
+    await this.store.addEvent({ missionId, type: "DELIVERY_REJECTED", summary: `Entrega rejeitada por ${who}${cleanNote ? `: ${cleanNote}` : "."}`, data: { by: who } });
+    const mission = await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date() });
+    return { approval: updated, mission, resume: false };
+  }
+
   // ------------------------------------------------------------------
   // Loop principal
   // ------------------------------------------------------------------
@@ -257,7 +325,11 @@ export class Orchestrator {
 
         if (ready.length === 0) {
           if (tasks.every((t) => TASK_SATISFIED_STATUSES.includes(t.status))) {
-            return this.consolidate(mission, tasks, ctx);
+            const ws = this.code ? await this.code.getWorkspace(missionId) : null;
+            if (!ws) return this.consolidate(mission, tasks, ctx);
+            const done = await this.finishCode(mission, tasks, ctx, ws);
+            if (done) return done;
+            continue; // a revisão devolveu: há tarefa de correção pronta
           }
           if (tasks.some((t) => t.status === "AWAITING_APPROVAL")) {
             await this.store.addEvent({ missionId, type: "MISSION_WAITING", summary: "Missão aguardando aprovação do usuário." });
@@ -311,14 +383,15 @@ export class Orchestrator {
       content: `${ctx.planner.name}, quebre a missão "${mission.title}" em tarefas com responsáveis, dependências e critérios de aceite.`,
     });
 
+    const hasWorkspace = this.code ? (await this.code.getWorkspace(mission.id)) !== null : false;
     const res = await this.call({
       mission,
       agent: ctx.planner,
       kind: "PLAN",
       purpose: "plan",
       attempt: 1,
-      prompt: planPrompt(mission, ctx.agents, [...ctx.tools.values()]),
-      hints: { title: mission.title, objective: mission.objective },
+      prompt: planPrompt(mission, ctx.agents, [...ctx.tools.values()], hasWorkspace),
+      hints: { title: mission.title, objective: mission.objective, code: hasWorkspace },
     });
     if (!res.ok) {
       await this.block(mission, ctx, `Falha ao gerar o plano: ${res.error}`);
@@ -467,6 +540,8 @@ export class Orchestrator {
     });
 
     const deps = all.filter((t) => task.dependsOn.includes(t.id));
+    const ws = this.code ? await this.code.getWorkspace(mission.id) : null;
+    const wsPrompt = ws && this.code ? { branch: ws.branch, files: await this.code.projectFiles(mission.id) } : null;
     const res = await this.call({
       mission,
       agent,
@@ -475,9 +550,10 @@ export class Orchestrator {
       purpose: "execute",
       attempt,
       timeoutMs: task.timeoutMs,
-      prompt: executePrompt(mission, task, deps, tool),
+      prompt: executePrompt(mission, task, deps, tool, wsPrompt),
       hints: {
         agentName: agent.name,
+        agentSlug: agent.slug,
         taskKey: task.key,
         taskTitle: task.title,
         taskDescription: task.description,
@@ -485,6 +561,9 @@ export class Orchestrator {
         toolName: tool?.name,
         attempt,
         reviewNotes: task.reviewNotes,
+        code: ws !== null,
+        missionTitle: mission.title,
+        objective: mission.objective,
       },
     });
     await this.store.setAgentStatus(agent.id, "ONLINE");
@@ -495,6 +574,17 @@ export class Orchestrator {
     }
 
     let output = res.text;
+    if (ws && this.code) {
+      // Arquivos vão para o workspace (validados); a tarefa guarda só o relatório.
+      const applied = await this.code.applyTaskOutput({
+        missionId: mission.id,
+        taskId: task.id,
+        agent: { id: agent.id, name: agent.name, slug: agent.slug },
+        output,
+        fallbackMessage: `chore(${task.key.toLowerCase()}): ${task.title}`,
+      });
+      output = applied.report;
+    }
     if (tool) {
       const exec = getToolExecutor(tool.slug);
       if (exec) {
@@ -578,6 +668,186 @@ export class Orchestrator {
       });
       await this.retryOrFail(mission, task, task.attempts, `Reprovada na revisão: ${verdict.notes}`);
     }
+  }
+
+  /**
+   * Fechamento de missão com workspace: Vera roda lint/testes/build e revisa o
+   * diff. Se pedir ajustes (ou testes falharem), cria tarefa de correção para o
+   * engenheiro e devolve null (o loop continua). Se aprovar, Atlas consolida,
+   * prepara artefatos e PR e a missão espera a aprovação MERGE do usuário.
+   */
+  private async finishCode(mission: MissionRecord, tasks: TaskRecord[], ctx: Ctx, ws: WorkspaceInfo): Promise<MissionRecord | null> {
+    const code = this.code!;
+    const reviewer = ctx.reviewer;
+    const round = ws.reviewRounds + 1;
+    await code.setStatus(mission.id, "IN_REVIEW", { reviewRounds: round });
+    await this.store.setAgentStatus(reviewer.id, "WORKING");
+    await this.store.addEvent({
+      missionId: mission.id,
+      agentId: reviewer.id,
+      type: "CODE_REVIEW_STARTED",
+      summary: `${reviewer.name} começou a revisão de código (rodada ${round}): lint, testes, build e diff.`,
+    });
+
+    const checks = await code.runChecks({ missionId: mission.id, round, agentId: reviewer.id, simulate: this.provider.isMock });
+    const material = await code.reviewMaterial(mission.id);
+    const res = await this.call({
+      mission,
+      agent: reviewer,
+      kind: "REVIEW",
+      purpose: "code_review",
+      attempt: round,
+      prompt: codeReviewPrompt(mission, material, checks.runs),
+      hints: { round, testsFailed: checks.failed, files: material.files },
+    });
+    await this.store.setAgentStatus(reviewer.id, "ONLINE");
+
+    let verdict;
+    try {
+      verdict = res.ok ? parseCodeReview(res.text) : null;
+    } catch {
+      verdict = null;
+    }
+    verdict ??= {
+      approved: false,
+      summary: res.ok ? "Revisão retornou formato inválido." : `Revisão não concluída: ${res.error}`,
+      approvedPoints: [],
+      risks: [],
+      requestedChanges: ["Refazer a revisão de código."],
+    };
+    // Testes falhando nunca passam pela revisora.
+    if (checks.failed && verdict.approved) {
+      verdict = { ...verdict, approved: false, requestedChanges: [...verdict.requestedChanges, "Corrigir os testes que falharam."] };
+    }
+    await code.recordReview({ missionId: mission.id, round, reviewerId: reviewer.id, ...verdict });
+    const failedCmds = checks.runs.filter((r) => r.status === "FAILED" || r.status === "TIMEOUT");
+    await this.store.addMessage({
+      missionId: mission.id,
+      fromAgentId: reviewer.id,
+      toAgentId: ctx.orchestrator.id,
+      kind: "REVIEW",
+      content: [
+        `${verdict.approved ? "Código aprovado" : "Ajustes pedidos"} (rodada ${round}): ${verdict.summary}`,
+        checks.runs.length ? `Testes: ${checks.runs.map((r) => `${r.command} ${r.status.toLowerCase()}`).join(" · ")}` : "",
+        verdict.requestedChanges.length ? `Pedidos: ${verdict.requestedChanges.join("; ")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+    await this.store.addEvent({
+      missionId: mission.id,
+      agentId: reviewer.id,
+      type: verdict.approved ? "CODE_REVIEW_APPROVED" : "CODE_REVIEW_CHANGES",
+      summary: verdict.approved
+        ? `${reviewer.name} aprovou o código (rodada ${round}).`
+        : `${reviewer.name} pediu ajustes no código (rodada ${round})${failedCmds.length ? `: ${failedCmds.map((c) => c.command).join(", ")} falhou` : ""}.`,
+    });
+
+    if (!verdict.approved && round < MAX_REVIEW_ROUNDS) {
+      await this.createFixTask(
+        mission.id,
+        ctx,
+        [
+          `Ajustes pedidos por ${reviewer.name} na revisão de código (rodada ${round}):`,
+          ...verdict.requestedChanges.map((c) => `- ${c}`),
+          ...failedCmds.map((c) => `- Comando falhando: ${c.command} — ${c.summary}`),
+        ].join("\n"),
+        `Revisão de código, rodada ${round}`,
+      );
+      await code.setStatus(mission.id, "IN_PROGRESS");
+      return null;
+    }
+
+    // Aprovado (ou rodadas esgotadas: o usuário decide, com os riscos à vista).
+    const text = await this.consolidateText(mission, tasks, ctx);
+    if (text === null) return this.block(mission, ctx, "Falha na consolidação final da entrega.");
+    const agentNames = [...new Set(tasks.map((t) => ctx.byId.get(t.assigneeId)?.name).filter((n): n is string => !!n)), reviewer.name, ctx.orchestrator.name];
+    const prep = await code.prepareDelivery({ missionId: mission.id, title: mission.title, summary: text, agentNames });
+    await this.store.createApproval({
+      missionId: mission.id,
+      requestedById: ctx.orchestrator.id,
+      kind: "MERGE",
+      title: `Entrega de código: "${mission.title}"`,
+      reason: prep.blocked
+        ? prep.blocked
+        : [
+            verdict.approved ? `${reviewer.name} aprovou o código.` : `${reviewer.name} ainda pede ajustes após ${round} rodadas: decida com os riscos à vista.`,
+            prep.testsPassing ? "Testes e build passaram." : "Os testes NÃO passaram (ou não rodaram): mesclar exige aceite explícito do risco.",
+            prep.prAvailable ? "O PR pode ser aberto no GitHub." : prep.prUnavailableReason,
+          ]
+            .filter(Boolean)
+            .join(" "),
+      payload: { testsPassing: prep.testsPassing, reviewApproved: verdict.approved, blocked: prep.blocked, round, prAvailable: prep.prAvailable },
+    });
+    await this.store.addEvent({
+      missionId: mission.id,
+      agentId: ctx.orchestrator.id,
+      type: "DELIVERY_READY",
+      summary: `${ctx.orchestrator.name} preparou a entrega de código e pediu sua aprovação para mesclar.`,
+    });
+    return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL", result: text });
+  }
+
+  /** Tarefa de correção para o engenheiro (pedida pela revisora ou pelo usuário). */
+  private async createFixTask(missionId: string, ctx: Ctx, description: string, origin: string): Promise<TaskRecord> {
+    const engineer = ctx.agents.find((a) => a.slug === "kai") ?? ctx.agents.find((a) => a.tools.includes("code_sandbox")) ?? ctx.orchestrator;
+    const existing = await this.store.listTasks(missionId);
+    const n = existing.filter((t) => /^F\d+$/.test(t.key)).length + 1;
+    const [task] = await this.store.createTasks(missionId, [
+      {
+        key: `F${n}`,
+        title: `Ajustes: ${origin}`,
+        description,
+        acceptanceCriteria: "Todos os pontos pedidos foram resolvidos e os testes passam.",
+        order: existing.length,
+        priority: 1,
+        assigneeId: engineer.id,
+        reviewerId: ctx.reviewer.id === engineer.id ? ctx.orchestrator.id : ctx.reviewer.id,
+        toolSlug: engineer.tools.includes("code_sandbox") ? "code_sandbox" : null,
+        maxAttempts: this.maxAttempts,
+        timeoutMs: this.taskTimeoutMs,
+        dependsOnKeys: [],
+      },
+    ]);
+    const created = (await this.store.listTasks(missionId)).find((t) => t.key === `F${n}`) ?? task;
+    // A observação vira a nota de revisão: o agente vê o pedido no prompt.
+    await this.store.updateTask(created.id, { reviewNotes: description });
+    await this.store.addMessage({
+      missionId,
+      taskId: created.id,
+      fromAgentId: ctx.orchestrator.id,
+      toAgentId: engineer.id,
+      kind: "DELEGATION",
+      content: `${engineer.name}, ajustes para a entrega (${origin}):\n${description}`,
+    });
+    await this.store.addEvent({
+      missionId,
+      taskId: created.id,
+      agentId: engineer.id,
+      type: "TASK_DELEGATED",
+      summary: `F${n} "Ajustes: ${origin}" delegada a ${engineer.name}.`,
+    });
+    return created;
+  }
+
+  private async consolidateText(mission: MissionRecord, tasks: TaskRecord[], ctx: Ctx): Promise<string | null> {
+    const res = await this.call({
+      mission,
+      agent: ctx.orchestrator,
+      kind: "CONSOLIDATE",
+      purpose: "consolidate",
+      attempt: 1,
+      prompt: consolidatePrompt(mission, tasks),
+      hints: {
+        title: mission.title,
+        objective: mission.objective,
+        results: tasks.map((t) => ({ title: t.title, agent: ctx.byId.get(t.assigneeId)?.name ?? "?", status: t.status })),
+        code: true,
+      },
+    });
+    if (!res.ok) return null;
+    await this.store.addMessage({ missionId: mission.id, fromAgentId: ctx.orchestrator.id, kind: "FINAL", content: res.text });
+    return res.text;
   }
 
   private async consolidate(mission: MissionRecord, tasks: TaskRecord[], ctx: Ctx): Promise<MissionRecord> {

@@ -27,6 +27,8 @@ data/
 *.sqlite
 pgdata/
 .tmp/
+# workspaces das missões de código (código gerado pelos agentes)
+.workspaces/
 
 # --- Logs ---
 npm-debug.log*

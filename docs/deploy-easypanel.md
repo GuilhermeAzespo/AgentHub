@@ -54,9 +54,16 @@ ADMIN_EMAIL=voce@suaempresa.com
 ADMIN_PASSWORD=uma-senha-forte-com-10+caracteres
 ADMIN_NAME=Seu Nome
 APP_TIMEZONE=America/Sao_Paulo
+# Entrega de código (opcionais)
+GITHUB_TOKEN=
+WORKSPACE_ROOT=/data/workspaces
+WORKSPACE_EXEC_ENABLED=false
 ```
 
 - Use a Internal Connection URL do passo 2 e acrescente `?schema=public`.
+- `GITHUB_TOKEN` (opcional): token do GitHub usado **só no servidor** para criar a branch da missão, fazer os commits, abrir o pull request, ler os checks e mesclar depois da sua aprovação. Use um *fine-grained token* restrito aos repositórios da empresa, com permissão **Contents: read and write**, **Pull requests: read and write** e **Commit statuses / Checks: read**. Ele nunca vai para o navegador, nunca é gravado no banco e nunca aparece na interface. Sem ele, a entrega funciona localmente (diff, `.zip`, `.patch` e aprovação no AgentHub) e o PR aparece como indisponível, com o motivo.
+- `WORKSPACE_ROOT`: pasta dos workspaces das missões. Na imagem já vale `/data/workspaces`; monte um volume nela (ver [Volumes](#volumes)).
+- `WORKSPACE_EXEC_ENABLED`: deixe `false` (padrão). Ver [Execução de testes e build](#execução-de-testes-e-build).
 - `RUN_SEED=true` **apenas no primeiro deploy** (ver passo 7).
 - `ADMIN_EMAIL`/`ADMIN_PASSWORD` criam o primeiro usuário (só se o e-mail ainda não existir; a senha nunca é sobrescrita). Senha com no mínimo 10 caracteres, letras e números. **Depois do primeiro login, apague `ADMIN_PASSWORD`** do Environment.
 - Chaves de API e senhas só entram aqui, nunca no repositório.
@@ -112,7 +119,23 @@ O app fica atrás do proxy HTTPS do Easypanel; o cookie de sessão sai com `Secu
 
 ## Volumes
 
-Na v0.2 **nenhum volume é necessário** para o app: todos os dados ficam no Postgres, cujo volume é gerenciado pelo próprio serviço do Easypanel. Quando o upload de arquivos for implementado (roadmap, fase 3), crie em **Mounts** um volume, por exemplo `agenthub-uploads`, montado em `/app/data/uploads` e com permissão de escrita para o usuário `nextjs` (uid 1001), ou use um storage S3-compatível.
+A partir da entrega de código, o app precisa de **um volume persistente para os workspaces** das missões (arquivos escritos pelos agentes, cache da branch base, `.zip`/`.patch` gerados e a base dos projetos novos):
+
+1. No serviço `app`, aba **Mounts** → **Add Volume**.
+2. Nome: `agenthub-workspaces`. **Mount path: `/data/workspaces`**.
+3. Salve e faça o deploy.
+
+A imagem já cria `/data/workspaces` com dono `nextjs` (uid 1001) e define `WORKSPACE_ROOT=/data/workspaces`. Sem o volume, os workspaces somem a cada deploy: diffs, commits e testes continuam no banco, mas a árvore de arquivos, o preview e os downloads deixam de funcionar para as entregas antigas.
+
+O resto dos dados fica no Postgres (volume gerenciado pelo próprio serviço do Easypanel).
+
+## Execução de testes e build
+
+O executor de comandos roda **apenas** os comandos cadastrados no repositório (tela **Repositórios**), comparados de forma exata, **sem shell**, com timeout (`WORKSPACE_EXEC_TIMEOUT_MS`, padrão 120 s), limite de 200 KB de saída e **ambiente limpo** (só `PATH`, `HOME` temporário e `CI=1`: `DATABASE_URL`, `GITHUB_TOKEN`, chaves de IA e senhas não chegam ao código dos agentes). Nada vem do texto da missão.
+
+Mesmo assim, ele fica **desligado por padrão** (`WORKSPACE_EXEC_ENABLED=false`), porque o comando roda no mesmo container e com o mesmo usuário do AgentHub: um código malicioso poderia, por exemplo, ler variáveis de outros processos do container em `/proc`. Com ele desligado, os comandos aparecem como “não executado” e o merge exige o seu aceite explícito do risco (os checks do GitHub Actions continuam aparecendo no PR).
+
+Para ligar com isolamento de verdade, rode os testes num serviço separado (um container “runner” sem segredos, sem acesso ao banco e com rede restrita) ou deixe a execução no GitHub Actions do repositório. Só use `WORKSPACE_EXEC_ENABLED=true` neste container se confiar no código e entender esse risco.
 
 ## Backups
 Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino S3-compatível).

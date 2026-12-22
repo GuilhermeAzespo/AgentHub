@@ -110,15 +110,27 @@ export function OfficeScene({
   }, [reduced, visible]);
 
   const byId = new Map(snapshot.agents.map((a) => [a.id, a]));
+  // Entrega de código pendente: selo pequeno na plaquinha de quem consolida (Atlas) e de quem revisa (Vera).
+  const deliveries = snapshot.deliveries ?? { inReview: 0, awaitingApproval: 0 };
+  const deliveryMark = (a?: OfficeSnapshot["agents"][number]): string | null => {
+    if (!a) return null;
+    if (a.isReviewer && deliveries.inReview > 0) return `${deliveries.inReview} entrega(s) de código em revisão`;
+    if (a.isOrchestrator && deliveries.awaitingApproval > 0) return `${deliveries.awaitingApproval} entrega(s) de código aguardando sua aprovação`;
+    if ((a.isReviewer || a.isOrchestrator) && deliveries.inReview + deliveries.awaitingApproval > 0)
+      return `${deliveries.inReview + deliveries.awaitingApproval} entrega(s) de código pendente(s)`;
+    return null;
+  };
 
   // Etiquetas sem sobreposição (balões e plaquinhas), recalculadas com os dados.
   const labels = layoutLabels(
     layout.rooms.map((room) => {
       const v = snapshot.visuals[room.agentId];
       const name = byId.get(room.agentId)?.name ?? "";
+      const plaque = plaqueSize(scale, name);
+      if (deliveryMark(byId.get(room.agentId))) plaque.w += scale < 3 ? 6 : 14;
       return {
         room,
-        plaque: plaqueSize(scale, name),
+        plaque,
         bubble: showsBubble(v?.visual) ? bubbleSize(scale, v?.progress != null, v?.visual === "awaiting_approval") : null,
       };
     }),
@@ -164,6 +176,7 @@ export function OfficeScene({
             plaqueRect={pos.plaque}
             agent={a}
             visual={v}
+            deliveryNote={deliveryMark(a)}
             selected={selectedId === a.id}
             onSelect={(el) => onSelect(a.id, el)}
           />
@@ -179,6 +192,7 @@ function RoomOverlay({
   plaqueRect,
   agent,
   visual: v,
+  deliveryNote,
   selected,
   onSelect,
 }: {
@@ -187,11 +201,12 @@ function RoomOverlay({
   plaqueRect: Rect;
   agent: OfficeSnapshot["agents"][number];
   visual: OfficeSnapshot["visuals"][string];
+  deliveryNote: string | null;
   selected: boolean;
   onSelect: (el: HTMLElement) => void;
 }) {
   const tone = VISUAL_TONE[v.visual];
-  const label = `${agent.name}, ${agent.role}. ${VISUAL_LABEL[v.visual]}${v.taskTitle ? `: ${v.taskTitle}` : ""}.`;
+  const label = `${agent.name}, ${agent.role}. ${VISUAL_LABEL[v.visual]}${v.taskTitle ? `: ${v.taskTitle}` : ""}.${deliveryNote ? ` ${deliveryNote}.` : ""}`;
   // Em 2× só o ponto de status; o nome aparece ao passar o mouse, focar ou selecionar.
   const dotOnly = small;
 
@@ -235,6 +250,14 @@ function RoomOverlay({
         >
           <span className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} aria-hidden />
           {!dotOnly && <span className="truncate font-display text-[12px] font-bold leading-none text-white">{agent.name}</span>}
+          {deliveryNote &&
+            (dotOnly ? (
+              <span className="-ml-1 h-1.5 w-1.5 shrink-0 rounded-[2px] bg-violet-300" aria-hidden />
+            ) : (
+              <span className="shrink-0 rounded-[3px] bg-violet-400/25 px-[3px] text-[9px] font-bold leading-[12px] text-violet-200" aria-hidden>
+                ⧉
+              </span>
+            ))}
         </button>
         {/* Dica ao passar o mouse / focar (ou nome fixo quando selecionado em 2×). */}
         <div
@@ -254,6 +277,7 @@ function RoomOverlay({
               <div className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} style={{ width: `${Math.round(v.progress * 100)}%` }} />
             </div>
           )}
+          {deliveryNote && <div className="mt-1 text-[10.5px] text-violet-200">⧉ {deliveryNote}</div>}
         </div>
       </div>
     </>

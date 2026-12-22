@@ -1,7 +1,7 @@
 // Contrato comum para qualquer provedor de IA (mock, Anthropic, OpenAI, local).
 
 /** Para que serve a chamada — ajuda o orquestrador a montar prompts e o mock a responder. */
-export type LLMPurpose = "plan" | "execute" | "review" | "consolidate";
+export type LLMPurpose = "plan" | "execute" | "review" | "consolidate" | "code_review";
 
 export interface LLMRequest {
   purpose: LLMPurpose;

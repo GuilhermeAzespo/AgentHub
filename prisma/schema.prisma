@@ -76,6 +76,8 @@ enum ApprovalKind {
   BUDGET
   ITERATION_LIMIT
   BLOCKED
+  /// Entrega de código: só o usuário aprova o merge.
+  MERGE
 }
 
 enum ApprovalStatus {
@@ -150,6 +152,10 @@ model Agent {
   memories         Memory[]
   approvals        Approval[]
   events           Event[]
+  codeChanges      CodeChange[]          @relation("CodeChangeAuthor")
+  commits          Commit[]              @relation("CommitAuthor")
+  testRuns         TestRun[]             @relation("TestRunAgent")
+  codeReviews      CodeReview[]          @relation("CodeReviewer")
 
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
@@ -213,6 +219,8 @@ model Mission {
   runs           Run[]
   memories       Memory[]
   events         Event[]
+  /// Workspace de código (só em missões de desenvolvimento).
+  workspace      MissionWorkspace?
 
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -352,6 +360,223 @@ model Memory {
   updatedAt DateTime    @updatedAt
 
   @@index([scope])
+}
+
+// ---------------------------------------------------------------
+// Entrega de código
+// ---------------------------------------------------------------
+
+enum RepositoryKind {
+  /// Repositório existente no GitHub (owner/repo).
+  GITHUB
+  /// Projeto novo criado do zero dentro do AgentHub.
+  NEW_PROJECT
+}
+
+enum DeliveryStatus {
+  IN_PROGRESS
+  IN_REVIEW
+  AWAITING_APPROVAL
+  MERGED
+  REJECTED
+}
+
+enum ChangeType {
+  ADDED
+  MODIFIED
+  DELETED
+}
+
+enum TestRunStatus {
+  PASSED
+  FAILED
+  TIMEOUT
+  /// Não executado (execução desligada ou comando fora da lista).
+  SKIPPED
+}
+
+enum PullRequestStatus {
+  DRAFT
+  OPEN
+  MERGED
+  CLOSED
+  UNAVAILABLE
+}
+
+enum ReviewVerdict {
+  APPROVED
+  CHANGES_REQUESTED
+}
+
+/// Repositório conectado. O token do GitHub NUNCA fica aqui: vem de GITHUB_TOKEN no servidor.
+model Repository {
+  id            String             @id @default(cuid())
+  kind          RepositoryKind
+  name          String
+  /// owner/repo no GitHub (nulo em projeto novo).
+  owner         String?
+  repo          String?
+  defaultBranch String             @default("main")
+  description   String             @default("")
+  /// Lista de comandos permitidos para teste/build (comparação exata, sem shell).
+  commands      String[]
+  /// Projeto de exemplo criado pelo modo simulação.
+  isDemo        Boolean            @default(false)
+  workspaces    MissionWorkspace[]
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@unique([owner, repo])
+}
+
+/// Workspace isolado de uma missão: pasta própria no volume + branch da missão.
+model MissionWorkspace {
+  id           String         @id @default(cuid())
+  missionId    String         @unique
+  mission      Mission        @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  repositoryId String
+  repository   Repository     @relation(fields: [repositoryId], references: [id])
+  baseBranch   String
+  branch       String
+  /// sha da branch base no momento da criação (GitHub).
+  baseSha      String?
+  /// sha do último commit enviado ao GitHub na branch da missão.
+  headSha      String?
+  status       DeliveryStatus @default(IN_PROGRESS)
+  /// Arquivo de entrada do preview (ex.: index.html), quando houver.
+  previewEntry String?
+  /// Chave aleatória do link de preview (servido isolado, sem cookies do AgentHub).
+  previewKey   String         @unique
+  /// Problemas de integração (GitHub indisponível etc.), exibidos na tela.
+  remoteError  String?
+  reviewRounds Int            @default(0)
+  isSimulated  Boolean        @default(false)
+  decidedBy    String?
+  decidedAt    DateTime?
+  decisionNote String?
+
+  changes      CodeChange[]
+  commits      Commit[]
+  pullRequest  PullRequest?
+  testRuns     TestRun[]
+  artifacts    Artifact[]
+  reviews      CodeReview[]
+
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([status])
+}
+
+/// Estado atual de um arquivo em relação à branch base (um registro por caminho).
+model CodeChange {
+  id            String           @id @default(cuid())
+  workspaceId   String
+  workspace     MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  path          String
+  type          ChangeType
+  additions     Int              @default(0)
+  deletions     Int              @default(0)
+  /// diff unificado do arquivo (base → atual)
+  diff          String
+  language      String           @default("text")
+  authorAgentId String?
+  authorAgent   Agent?           @relation("CodeChangeAuthor", fields: [authorAgentId], references: [id])
+  updatedAt     DateTime         @updatedAt
+
+  @@unique([workspaceId, path])
+}
+
+model Commit {
+  id            String           @id @default(cuid())
+  workspaceId   String
+  workspace     MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// sha local (conteúdo do commit) ou o sha real do GitHub quando enviado.
+  sha           String
+  remoteSha     String?
+  message       String
+  authorAgentId String?
+  authorAgent   Agent?           @relation("CommitAuthor", fields: [authorAgentId], references: [id])
+  taskId        String?
+  files         String[]
+  additions     Int              @default(0)
+  deletions     Int              @default(0)
+  /// patch do commit (diff unificado de todos os arquivos)
+  patch         String
+  createdAt     DateTime         @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+model PullRequest {
+  id            String            @id @default(cuid())
+  workspaceId   String            @unique
+  workspace     MissionWorkspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  status        PullRequestStatus @default(DRAFT)
+  title         String
+  body          String
+  number        Int?
+  url           String?
+  /// pending | success | failure | none
+  checksStatus  String?
+  checksSummary String?
+  checkedAt     DateTime?
+  /// motivo quando o PR não pode ser aberto (GitHub não configurado, projeto novo...)
+  unavailableReason String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+}
+
+model TestRun {
+  id          String           @id @default(cuid())
+  workspaceId String
+  workspace   MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  round       Int              @default(1)
+  /// lint | test | build | outro
+  kind        String
+  command     String
+  status      TestRunStatus
+  durationMs  Int              @default(0)
+  summary     String
+  /// log completo (limitado em tamanho)
+  log         String
+  isSimulated Boolean          @default(false)
+  agentId     String?
+  agent       Agent?           @relation("TestRunAgent", fields: [agentId], references: [id])
+  createdAt   DateTime         @default(now())
+
+  @@index([workspaceId, createdAt])
+}
+
+model Artifact {
+  id          String           @id @default(cuid())
+  workspaceId String
+  workspace   MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  /// zip | patch
+  kind        String
+  fileName    String
+  sizeBytes   Int
+  sha256      String
+  createdAt   DateTime         @default(now())
+
+  @@unique([workspaceId, kind])
+}
+
+model CodeReview {
+  id            String           @id @default(cuid())
+  workspaceId   String
+  workspace     MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  round         Int
+  reviewerId    String?
+  reviewer      Agent?           @relation("CodeReviewer", fields: [reviewerId], references: [id])
+  verdict       ReviewVerdict
+  summary       String
+  approvedPoints String[]
+  risks         String[]
+  requestedChanges String[]
+  createdAt     DateTime         @default(now())
+
+  @@index([workspaceId, createdAt])
 }
 
 // ---------------------------------------------------------------

@@ -98,6 +98,7 @@ export async function getMissionDetail(id: string) {
       approvals: { orderBy: { createdAt: "desc" }, include: { requestedBy: true } },
       runs: { orderBy: { startedAt: "asc" }, include: { agent: true } },
       events: { orderBy: { createdAt: "asc" }, include: { agent: true } },
+      workspace: { select: { id: true, status: true } },
     },
   });
 }
@@ -135,6 +136,48 @@ export async function getApprovals() {
     prisma.approval.findMany({ where: { status: { not: "PENDING" } }, include, orderBy: { decidedAt: "desc" }, take: 30 }),
   ]);
   return { pending, decided };
+}
+
+// ---------------------------------------------------------------
+// Entrega de código
+// ---------------------------------------------------------------
+
+export async function getDelivery(missionId: string) {
+  return prisma.missionWorkspace.findUnique({
+    where: { missionId },
+    include: {
+      repository: true,
+      changes: { orderBy: { path: "asc" }, include: { authorAgent: true } },
+      commits: { orderBy: { createdAt: "desc" }, include: { authorAgent: true } },
+      testRuns: { orderBy: [{ round: "desc" }, { createdAt: "asc" }], include: { agent: true } },
+      artifacts: { orderBy: { kind: "asc" } },
+      reviews: { orderBy: { createdAt: "desc" }, include: { reviewer: true } },
+      pullRequest: true,
+    },
+  });
+}
+
+export async function listDeliveries() {
+  return prisma.missionWorkspace.findMany({
+    orderBy: { updatedAt: "desc" },
+    take: 200,
+    include: {
+      mission: { select: { id: true, title: true, status: true, totalCostUsd: true, provider: true } },
+      repository: { select: { name: true, kind: true } },
+      pullRequest: { select: { status: true, number: true, url: true, checksStatus: true } },
+      testRuns: { orderBy: [{ round: "desc" }, { createdAt: "asc" }], take: 12, select: { round: true, status: true } },
+      _count: { select: { changes: true, commits: true } },
+    },
+  });
+}
+
+export async function listRepositories() {
+  return prisma.repository.findMany({ orderBy: { createdAt: "desc" }, include: { _count: { select: { workspaces: true } } } });
+}
+
+/** Entregas que pedem atenção (revisão da Vera ou decisão do usuário). */
+export async function deliveriesNeedingAttention() {
+  return prisma.missionWorkspace.count({ where: { status: { in: ["IN_REVIEW", "AWAITING_APPROVAL"] } } }).catch(() => 0);
 }
 
 export async function getActivity(missionId?: string) {
