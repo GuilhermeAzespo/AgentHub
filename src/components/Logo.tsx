@@ -1,33 +1,31 @@
-// Logo do AgentHub: núcleo central conectado a nós de agentes.
-export function LogoMark({ size = 36 }: { size?: number }) {
-  const nodes = Array.from({ length: 6 }, (_, i) => {
-    const a = (Math.PI / 3) * i - Math.PI / 2;
-    return { x: 24 + Math.cos(a) * 17, y: 24 + Math.sin(a) * 17 };
-  });
+// Logo oficial do AgentHub (arquivos em public/brand, recortados da logo original).
+// O PNG tem fundo escuro sólido; a classe brand-img (mix-blend-mode: screen) o
+// funde com o fundo azul-marinho do tema.
+/* eslint-disable @next/next/no-img-element */
+
+export function LogoIcon({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden>
-      <defs>
-        <linearGradient id="ah-core" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#22d3ee" />
-          <stop offset="100%" stopColor="#a78bfa" />
-        </linearGradient>
-      </defs>
-      {nodes.map((n, i) => (
-        <line key={`l${i}`} x1="24" y1="24" x2={n.x} y2={n.y} stroke="url(#ah-core)" strokeOpacity="0.55" strokeWidth="1.5" />
-      ))}
-      {nodes.map((n, i) => (
-        <circle key={`n${i}`} cx={n.x} cy={n.y} r="3.4" fill={i % 2 ? "#a78bfa" : "#22d3ee"} />
-      ))}
-      <circle cx="24" cy="24" r="8" fill="url(#ah-core)" />
-      <circle cx="24" cy="24" r="3.2" fill="#050a18" />
-    </svg>
+    <img src="/brand/agenthub-icon.png" alt="" width={size} height={size} className={`brand-img shrink-0 ${className}`} />
   );
 }
 
+export function LogoFull({ size = 320, className = "" }: { size?: number; className?: string }) {
+  return (
+    <img
+      src="/brand/agenthub-logo.png"
+      alt="AgentHub — Multi-agent orchestration"
+      width={size}
+      height={size}
+      className={`brand-img ${className}`}
+    />
+  );
+}
+
+/** Ícone + nome, usado no topo das telas internas. */
 export function Logo() {
   return (
-    <div className="flex items-center gap-3">
-      <LogoMark />
+    <div className="flex items-center gap-2.5">
+      <LogoIcon size={40} />
       <div className="leading-tight">
         <div className="font-display text-lg font-bold tracking-tight text-white">
           Agent<span className="text-gradient">Hub</span>

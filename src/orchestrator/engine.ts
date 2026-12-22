@@ -118,7 +118,13 @@ export class Orchestrator {
   }
 
   /** Registra a decisão do usuário. Não retoma sozinho: chame runMission se resume=true. */
-  async decideApproval(approvalId: string, decision: "APPROVED" | "REJECTED", note?: string): Promise<DecisionResult> {
+  async decideApproval(
+    approvalId: string,
+    decision: "APPROVED" | "REJECTED",
+    note?: string,
+    /** quem decidiu (e-mail do usuário), registrado na atividade */
+    actor?: string,
+  ): Promise<DecisionResult> {
     const approval = await this.store.getApproval(approvalId);
     if (!approval) throw new Error("Aprovação não encontrada");
     if (approval.status !== "PENDING") throw new Error("Esta aprovação já foi decidida");
@@ -188,8 +194,8 @@ export class Orchestrator {
       missionId,
       taskId: approval.taskId,
       type: "APPROVAL_DECIDED",
-      summary: `${approved ? "Aprovado" : "Recusado"}: ${approval.title}`,
-      data: { kind: approval.kind, note: note ?? null },
+      summary: `${approved ? "Aprovado" : "Recusado"}${actor ? ` por ${actor}` : ""}: ${approval.title}`,
+      data: { kind: approval.kind, note: note ?? null, by: actor ?? null },
     });
 
     let mission = (await this.store.getMission(missionId))!;

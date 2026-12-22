@@ -32,10 +32,13 @@
 | `src/orchestrator/guards.ts` | Limites de iterações, custo e tokens, e `withTimeout` com `AbortSignal`. |
 | `src/orchestrator/prompts.ts` | Montagem de prompts, extração de JSON, schemas zod e validação do grafo do plano (chaves, agentes, dependências, ciclos). |
 | `src/providers` | Interface `LLMProvider`, `MockProvider`, stubs de Anthropic/OpenAI/local e a fábrica por `LLM_PROVIDER`. |
-| `src/tools` | Executores de ferramentas. Todos são simulados na v0.1. A checagem de permissão e de aprovação acontece **antes**, no motor. |
+| `src/tools` | Executores de ferramentas. Todos são simulados nesta versão. A checagem de permissão e de aprovação acontece **antes**, no motor. |
 | `src/persistence` | Porta `Store` com duas implementações: `PrismaStore` (produção) e `MemoryStore` (testes rápidos, sem banco). |
 | `src/lib` | Consultas para as telas e composição do orquestrador para o servidor (`getOrchestrator`, `runInBackground`). |
-| `src/app` | Páginas e rotas HTTP. |
+| `src/app` | Páginas e rotas HTTP. Grupo `(auth)` (login, público) e grupo `(app)` (layout chama `requireUser`). |
+| `src/middleware.ts` + `src/auth` | Autenticação (ver abaixo). |
+| `src/office` | Escritório virtual: `state.ts` (derivação pura), `geometry.ts` (isométrico, salas, rotas), `sprites.ts` (personagens), `render.ts` (Canvas 2D). |
+| `src/components/form` | Componentes de formulário próprios (Select, DatePicker, DropdownMenu, Checkbox/RadioCard) e `date-utils`. |
 
 ### Modelo de dados
 
@@ -44,6 +47,32 @@
 - **Run**: cada chamada a um provedor (planejar, executar, revisar, consolidar), com tentativa, modelo, flag `isMock`, tokens, custo, duração, status (`SUCCESS`/`FAILED`/`TIMEOUT`) e erro.
 - **Event**: log cronológico de tudo (tela de Atividade).
 - **Memory**: conhecimento compartilhado (escopos `CORPORATE`, `MISSION`, `AGENT`). O plano e o resultado final de cada missão são gravados aqui.
+- **User** / **Session** / **LoginAttempt**: usuários do painel (hash scrypt), sessões (só o hash SHA-256 do token) e tentativas de login para o limite por e-mail e por IP.
+
+## Autenticação
+
+```
+navegador ──cookie ah_session──▶ middleware (Edge)
+                                   ├─ rota pública (/login, /api/health, /api/auth/login) ─▶ segue
+                                   ├─ sem cookie ─▶ página: 307 /login?next=…   API: 401
+                                   └─ com cookie ─▶ página/rota
+                                                     └─ requireUser / requireApiUser
+                                                          └─ hash(token) → Session válida e User ativo?
+                                                               não ─▶ /login ou 401
+```
+
+O middleware só verifica se o cookie existe (no Edge não há Prisma); a validação de verdade acontece no servidor, em cada página (layout do grupo `(app)`) e em cada rota de API. O login (`POST /api/auth/login`) consulta as falhas recentes da chave `email:` e da chave `ip:`, verifica a senha (com um hash fictício quando o e-mail não existe, para o tempo de resposta não revelar nada), registra a tentativa e, no sucesso, cria a sessão e devolve o destino seguro (`safeNextPath`). Atrás do proxy, o redirect usa `X-Forwarded-Host`/`X-Forwarded-Proto`.
+
+## Escritório virtual
+
+```
+banco ─▶ getOfficeSnapshot() ─▶ GET /api/office ─▶ OfficeView (polling 1,2 s ativo / 4 s ocioso)
+            │                                         │
+            └─ deriveOffice(agents, tasks, missions,  └─ OfficeScene: canvas (OfficeRenderer)
+               approvals, now)  ← função pura            + plaquinhas/balões em HTML
+```
+
+Não há estado próprio da animação: cada snapshot recalcula o visual de cada agente e os fluxos (delegação, revisão, aprovação, entrega) a partir de tarefas, missões e aprovações. A animação em si (quadros do sprite, pacotes nas linhas) é só função do tempo. As salas são atribuídas por departamento a uma grade 3×3 (Atlas no centro); departamentos novos ocupam as células livres e o excedente aparece apenas nos cards.
 
 ## Fluxo de orquestração
 

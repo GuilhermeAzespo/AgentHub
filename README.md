@@ -2,7 +2,7 @@
 
 **AgentHub** é um orquestrador de agentes de IA organizado como uma **corporação**. Você é o dono/diretor e entrega uma **missão** ao **Atlas** (CEO / Orquestrador). Atlas e Sofia (Gerente de Projetos) montam o plano, delegam tarefas para os agentes especializados, acompanham a execução, Vera (QA) revisa cada entrega e Atlas consolida o resultado final. Ações sensíveis sempre passam pela sua aprovação, e tudo fica registrado: quem fez o quê, quando, com qual modelo, quantos tokens e quanto custou.
 
-> **Estado atual (v0.1):** o fluxo completo roda de verdade (orquestração, banco, permissões, aprovações, limites, telas), mas as **respostas dos agentes, as ferramentas e os custos são simulados** pelo `MockProvider`. A interface mostra isso claramente com uma faixa amarela e selos **SIMULADO**.
+> **Estado atual (v0.2):** login real, componentes de formulário próprios e escritório virtual em pixel art. O fluxo completo roda de verdade (orquestração, banco, permissões, aprovações, limites, telas), mas as **respostas dos agentes, as ferramentas e os custos são simulados** pelo `MockProvider`. A interface mostra isso claramente com uma faixa amarela e selos **SIMULADO**.
 
 ## Equipe inicial
 
@@ -23,6 +23,7 @@ Os dados iniciais ficam em [prisma/seed-data.json](prisma/seed-data.json). Para 
 ### Opção A: Docker Compose (app + Postgres)
 
 ```bash
+# crie um .env com ADMIN_EMAIL e ADMIN_PASSWORD (veja .env.example)
 docker compose up --build
 # http://localhost:3000   ·   http://localhost:3000/api/health
 ```
@@ -33,17 +34,17 @@ Requisitos: Node 20+ e um PostgreSQL acessível.
 
 ```bash
 npm install                      # também roda "prisma generate"
-cp .env.example .env             # ajuste DATABASE_URL
+cp .env.example .env             # ajuste DATABASE_URL, ADMIN_EMAIL e ADMIN_PASSWORD
 docker compose up -d db          # (opcional) só o Postgres
 npm run db:deploy                # aplica as migrations
-npm run db:seed                  # cria a equipe inicial
+npm run db:seed                  # cria a equipe inicial e o administrador
 npm run dev                      # http://localhost:3000
 ```
 
 ### Testes e verificação
 
 ```bash
-npm test          # Vitest: fluxo de orquestração, permissões, aprovações, limites
+npm test          # Vitest: orquestração, permissões, aprovações, limites, login, datas, escritório
 npm run typecheck
 npm run build     # build de produção (standalone)
 ```
@@ -56,7 +57,11 @@ prisma/
   migrations/              migrations SQL versionadas
   seed-data.json           equipe, departamentos, ferramentas e permissões iniciais
   seed.mjs                 seed idempotente (JS puro, roda dentro da imagem)
+  password.mjs             hash de senha (scrypt), compartilhado pelo seed e pela app
 src/
+  middleware.ts            barreira de rotas: sem sessão → /login (páginas) ou 401 (API)
+  auth/                    sessão (cookie httpOnly), guardas, limite de tentativas, redirect seguro
+  office/                  escritório virtual: estado derivado, geometria isométrica, sprites, renderer
   domain/                  tipos e rótulos do domínio (sem dependência de banco)
   orchestrator/
     engine.ts              motor: planejar → delegar → executar → revisar → entregar
@@ -75,7 +80,13 @@ src/
     memory-store.ts        implementação em memória (testes)
   lib/                     consultas das telas e composição do runtime
   components/              UI (cards, organograma, ações)
-  app/                     páginas (Next.js App Router) e rotas /api
+    form/                  Select, DatePicker, DropdownMenu, Checkbox/RadioCard (componentes próprios)
+    office/                cena do escritório (canvas), painel do agente, cards para telas pequenas
+  app/
+    (auth)/login           tela de login (pública)
+    (app)/                 telas protegidas (layout chama requireUser)
+    api/                   rotas HTTP
+public/brand/              logo e ícone oficiais (recortados de Imagens/Logo.png)
 tests/                     testes Vitest
 docs/                      arquitetura, roadmap, deploy no Easypanel
 Dockerfile, docker-entrypoint.sh, docker-compose.yml
@@ -83,19 +94,60 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 
 ## Telas
 
+- **Login** (`/login`): e-mail e senha, mostrar/ocultar senha, "lembrar de mim". Todas as outras telas exigem sessão.
+- **Escritório** (`/escritorio`, tela inicial após o login): escritório virtual em pixel art com uma sala por agente. Veja [Escritório virtual](#escritório-virtual).
 - **Dashboard** (`/`): missões ativas, tarefas em andamento, agentes trabalhando, custo acumulado, aprovações pendentes e atividade recente.
 - **Organograma** (`/equipe`): Atlas no topo, departamentos e agentes com status, ferramentas e tarefa atual.
 - **Nova missão** (`/missoes/nova`): objetivo, contexto, prazo, limite de custo, máximo de iterações e autonomia.
 - **Detalhe da missão** (`/missoes/[id]`): plano, tarefas, linha do tempo, mensagens entre agentes, execuções e custos, aprovações e resultado final. Atualiza ao vivo enquanto roda.
-- **Quadro de tarefas** (`/tarefas`): kanban (a fazer, fazendo, em revisão, aguardando aprovação, concluído).
+- **Quadro de tarefas** (`/tarefas`): kanban (a fazer, fazendo, em revisão, aguardando aprovação, concluído), com filtros por missão, status e responsável (ficam na URL).
 - **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico.
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
 
+## Login e segurança
+
+- **Primeiro acesso:** o seed cria o administrador a partir de `ADMIN_EMAIL` e `ADMIN_PASSWORD` (e `ADMIN_NAME`, opcional). Ele só cria se o e-mail ainda não existir e nunca troca a senha de um usuário existente. Não há senha fixa no código. Depois do primeiro login, remova `ADMIN_PASSWORD` do ambiente.
+- **Senhas:** guardadas só como hash **scrypt** com salt aleatório ([prisma/password.mjs](prisma/password.mjs)); a comparação é em tempo constante.
+- **Sessão:** token aleatório de 256 bits no cookie `ah_session` (`httpOnly`, `SameSite=Lax`, `Secure` quando a requisição chega por HTTPS). No banco fica apenas o hash SHA-256 do token. Sem "lembrar de mim", a sessão dura 12 h e o cookie morre ao fechar o navegador; com ele, dura 30 dias.
+- **Rotas protegidas:** o `middleware` barra quem não tem cookie (páginas → `/login?next=…`, API → 401), e cada página e rota de API valida a sessão no banco. Depois do login, o usuário volta para a página que tentou abrir (só caminhos internos, contra open redirect).
+- **Limite de tentativas:** 5 falhas em 15 minutos, por e-mail e por IP, bloqueiam o login até a janela passar (HTTP 429 com `Retry-After`). A mensagem de erro é sempre "E-mail ou senha incorretos.", exista o e-mail ou não, e o tempo de resposta é igualado.
+- **Sair:** menu do usuário na barra lateral → "Sair" (apaga a sessão no banco e o cookie).
+- Aprovações e cancelamentos registram o e-mail de quem decidiu.
+
+## Escritório virtual
+
+Em `/escritorio`, a corporação aparece como um escritório isométrico em pixel art (referência visual: [docs/referencia-escritorio-virtual-pixel.png](docs/referencia-escritorio-virtual-pixel.png)). O Atlas fica na sala central, de vidro, com telão; cada agente tem a sala do seu departamento (Sofia com kanban, Leo com telas de busca e mapa, Kai com `</>`, Mia com gráficos, Vera com checklist e escudo, Otto com terminal, servidores e engrenagens).
+
+**A fonte da verdade são os dados do sistema.** Não existe estado paralelo da animação: `GET /api/office` lê agentes, missões, tarefas, aprovações e execuções do banco, e a função pura `deriveOffice` ([src/office/state.ts](src/office/state.ts)) traduz isso em estado visual:
+
+| Estado visual | Vem de |
+|---|---|
+| trabalhando (digitando) | tarefa do agente `IN_PROGRESS` (Atlas: missão ativa; Sofia: missão em planejamento) |
+| revisando | revisor de uma tarefa `IN_REVIEW` |
+| em revisão | dono de uma tarefa `IN_REVIEW` esperando o revisor |
+| aguardando aprovação | aprovação `PENDING` ligada à tarefa do agente (balão com link "decidir agora") |
+| erro / bloqueado | tarefa `FAILED`/`BLOCKED`, ou agente com status de erro |
+| concluído | tarefa `DONE` nos últimos 20 s |
+| ocioso | nada do acima |
+
+As linhas ciano/violeta entre as salas e o Atlas mostram delegação, revisão, aprovação e entrega, com pacotes animados. O topo mostra quem está trabalhando agora, as missões ativas, as aprovações pendentes e o custo do dia (no fuso `APP_TIMEZONE`). Clicar numa sala ou na plaquinha abre um painel com tarefa atual, ferramentas, atividades e mensagens.
+
+Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática. Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULADO**.
+
+## Componentes de formulário
+
+Nenhum `<select>` ou `<input type="date">` nativo: [src/components/form/](src/components/form/) tem `Select`, `DatePicker` (pt-BR, `dd/mm/aaaa`, hoje e selecionado destacados, Limpar/Hoje, mín./máx.), `DropdownMenu`, `Checkbox` e `RadioCard`. Todos funcionam pelo teclado, seguem os padrões ARIA (combobox/listbox, grid, menu), abrem num portal que vira para cima quando falta espaço e fecham com Esc ou clique fora. Os valores continuam os mesmos para o formulário (input oculto com o `name`; datas em `yyyy-mm-dd`).
+
 ## API
+
+Todas as rotas exigem sessão, exceto `/api/health` e `/api/auth/login`.
 
 | Método | Rota | Descrição |
 |---|---|---|
 | GET | `/api/health` | status do serviço e do banco (`?strict=1` devolve 503 se o banco cair) |
+| POST | `/api/auth/login` | `{ email, password, remember?, next? }` → cookie de sessão |
+| POST | `/api/auth/logout` | encerra a sessão |
+| GET | `/api/office` | estado do escritório virtual (derivado dos dados reais) |
 | POST | `/api/missions` | cria a missão (e inicia, por padrão) |
 | POST | `/api/missions/:id/run` | inicia ou retoma |
 | POST | `/api/missions/:id/cancel` | cancela |
@@ -136,9 +188,12 @@ Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pede
 | `ANTHROPIC_API_KEY` | se `anthropic` | — | Chave da Anthropic (segredo). |
 | `OPENAI_API_KEY` | se `openai` | — | Chave da OpenAI (segredo). |
 | `RUN_SEED` | não | `false` | `true` cria/atualiza a equipe inicial ao subir o container (idempotente). |
+| `ADMIN_EMAIL` | no 1º deploy | — | E-mail do administrador inicial (usado só pelo seed). |
+| `ADMIN_PASSWORD` | no 1º deploy | — | Senha do administrador inicial (segredo; mín. 10 caracteres com letras e números). Remova depois do primeiro acesso. |
+| `ADMIN_NAME` | não | `Administrador` | Nome exibido do administrador inicial. |
 | `MOCK_LATENCY_MS` | não | `0` | Latência artificial do mock (ms). |
 | `TASK_TIMEOUT_MS` | não | `60000` | Timeout por chamada de agente. |
-| `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas. |
+| `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas, o "hoje" do calendário e o custo do dia. |
 | `LOCAL_LLM_BASE_URL` | se `local` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI. |
 
 Nenhum segredo fica no código, no repositório ou na imagem. Os valores vêm do ambiente ([.env.example](.env.example) documenta todos).

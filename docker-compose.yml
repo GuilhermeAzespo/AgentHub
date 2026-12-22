@@ -34,6 +34,12 @@ services:
       LLM_PROVIDER: mock
       MOCK_LATENCY_MS: "600"
       RUN_SEED: "true"
+      # Admin inicial: defina ADMIN_EMAIL e ADMIN_PASSWORD num arquivo .env local
+      # (nunca aqui). Sem eles, o seed avisa no log e ninguém consegue entrar.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrador}
+      APP_TIMEZONE: ${APP_TIMEZONE:-America/Sao_Paulo}
       # ANTHROPIC_API_KEY / OPENAI_API_KEY: defina num arquivo .env local, nunca aqui.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { listMissions } from "@/lib/queries";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { LIVE_STATUSES, MissionStatusBadge, Progress } from "@/components/MissionBits";
-import { Badge, Empty, PageHeader, dateTime, money } from "@/components/ui";
+import { Badge, Empty, PageHeader, dateOnly, dateTime, money } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +36,7 @@ export default async function MissionsPage() {
               </div>
               <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
                 <span>Criada {dateTime(m.createdAt)}</span>
-                <span>Prazo {m.deadline ? dateTime(m.deadline) : "—"}</span>
+                <span>Prazo {dateOnly(m.deadline)}</span>
                 <span>
                   {money(m.totalCostUsd)} / {money(m.costLimitUsd)}
                 </span>

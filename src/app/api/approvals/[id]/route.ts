@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getOrchestrator, runInBackground } from "@/lib/runtime";
+import { isResponse, requireApiUser } from "@/auth/guard";
 
 export const dynamic = "force-dynamic";
 
@@ -10,11 +11,13 @@ const schema = z.object({
 });
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const user = await requireApiUser();
+  if (isResponse(user)) return user;
   const { id } = await params;
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Decisão inválida" }, { status: 400 });
   try {
-    const result = await getOrchestrator().decideApproval(id, parsed.data.decision, parsed.data.note);
+    const result = await getOrchestrator().decideApproval(id, parsed.data.decision, parsed.data.note, user.email);
     if (result.resume) runInBackground(result.mission.id);
     return NextResponse.json({ status: result.approval.status, missionStatus: result.mission.status, resumed: result.resume });
   } catch (e) {

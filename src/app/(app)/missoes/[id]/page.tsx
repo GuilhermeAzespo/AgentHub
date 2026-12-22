@@ -5,7 +5,7 @@ import { isMissionRunning } from "@/orchestrator/engine";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { ApprovalActions, MissionActions } from "@/components/Actions";
 import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/components/MissionBits";
-import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateTime, money, timeOnly } from "@/components/ui";
+import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateOnly, money, timeOnly } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
 
 export const dynamic = "force-dynamic";
@@ -84,7 +84,7 @@ export default async function MissionDetailPage({ params }: { params: Promise<{ 
         </Card>
         <Card>
           <div className="label">Prazo e autonomia</div>
-          <div className="mt-3 text-sm text-white">{m.deadline ? dateTime(m.deadline) : "Sem prazo"}</div>
+          <div className="mt-3 text-sm text-white">{m.deadline ? dateOnly(m.deadline) : "Sem prazo"}</div>
           <div className="mt-2 text-xs text-slate-500">{missionAutonomyLabel[m.autonomy]}</div>
         </Card>
       </div>

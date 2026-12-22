@@ -110,6 +110,12 @@ export function dateTime(d: Date | string | null | undefined) {
   return new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: TZ });
 }
 
+/** Datas "de calendário" (como o prazo), gravadas em UTC: exibe só o dia, sem conversão de fuso. */
+export function dateOnly(d: Date | string | null | undefined) {
+  if (!d) return "—";
+  return new Date(d).toLocaleDateString("pt-BR", { timeZone: "UTC" });
+}
+
 export function timeOnly(d: Date | string) {
   return new Date(d).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: TZ });
 }

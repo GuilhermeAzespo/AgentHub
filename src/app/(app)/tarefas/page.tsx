@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { getBoard } from "@/lib/queries";
 import { AutoRefresh } from "@/components/AutoRefresh";
+import { BoardFilters } from "@/components/BoardFilters";
 import { Avatar, Badge, PageHeader } from "@/components/ui";
+import { missionStatusLabel } from "@/domain/labels";
 import type { TaskStatus } from "@/domain/types";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +16,13 @@ const COLUMNS: { title: string; statuses: TaskStatus[]; accent: string }[] = [
   { title: "Concluído", statuses: ["DONE", "CANCELLED", "FAILED"], accent: "bg-emerald-400" },
 ];
 
-export default async function BoardPage({ searchParams }: { searchParams: Promise<{ missao?: string }> }) {
-  const { missao } = await searchParams;
-  const { tasks, missions } = await getBoard(missao);
+export default async function BoardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ missao?: string; status?: string; responsavel?: string }>;
+}) {
+  const sp = await searchParams;
+  const { tasks, missions, agents } = await getBoard({ missionId: sp.missao, status: sp.status, assigneeId: sp.responsavel });
   const live = tasks.some((t) => t.status === "IN_PROGRESS" || t.status === "IN_REVIEW");
 
   return (
@@ -26,20 +32,10 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         subtitle="Kanban de todas as tarefas delegadas pelos agentes."
         actions={<AutoRefresh active={live} />}
       />
-      <div className="mb-6 flex flex-wrap gap-2">
-        <Link href="/tarefas" className={`rounded-lg px-3 py-1.5 text-xs ${!missao ? "bg-cyan-400/15 text-cyan-200" : "bg-white/[0.04] text-slate-400"}`}>
-          Todas
-        </Link>
-        {missions.map((m) => (
-          <Link
-            key={m.id}
-            href={`/tarefas?missao=${m.id}`}
-            className={`max-w-[220px] truncate rounded-lg px-3 py-1.5 text-xs ${missao === m.id ? "bg-cyan-400/15 text-cyan-200" : "bg-white/[0.04] text-slate-400"}`}
-          >
-            {m.title}
-          </Link>
-        ))}
-      </div>
+      <BoardFilters
+        missions={missions.map((m) => ({ value: m.id, label: m.title, description: missionStatusLabel[m.status] }))}
+        agents={agents.map((a) => ({ value: a.id, label: a.name, description: a.role }))}
+      />
       <div className="grid gap-4 overflow-x-auto md:grid-cols-5">
         {COLUMNS.map((col) => {
           const items = tasks.filter((t) => col.statuses.includes(t.status));

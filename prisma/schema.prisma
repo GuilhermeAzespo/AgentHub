@@ -354,6 +354,56 @@ model Memory {
   @@index([scope])
 }
 
+// ---------------------------------------------------------------
+// Acesso ao painel
+// ---------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  MEMBER
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  /// scrypt$N$r$p$salt$hash (ver prisma/password.mjs). Nunca a senha em texto.
+  passwordHash String
+  role         UserRole  @default(ADMIN)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  sessions     Session[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+/// Sessão de login. O cookie guarda um token aleatório; aqui fica só o hash SHA-256 dele.
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  remember   Boolean  @default(false)
+  userAgent  String?
+  ip         String?
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// Tentativas de login, usadas para limitar força bruta (por e-mail e por IP).
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  key       String
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+}
+
 /// Registro cronológico de tudo que acontece (tela de Logs/atividade).
 model Event {
   id        String   @id @default(cuid())

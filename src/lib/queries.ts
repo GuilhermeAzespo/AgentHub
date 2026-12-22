@@ -102,17 +102,26 @@ export async function getMissionDetail(id: string) {
   });
 }
 
-export async function getBoard(missionId?: string) {
-  const [tasks, missions] = await Promise.all([
+const TASK_STATUSES = ["TODO", "IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL", "DONE", "FAILED", "CANCELLED"] as const;
+type TaskStatusValue = (typeof TASK_STATUSES)[number];
+
+export async function getBoard(filter: { missionId?: string; status?: string; assigneeId?: string } = {}) {
+  const status = TASK_STATUSES.includes(filter.status as TaskStatusValue) ? (filter.status as TaskStatusValue) : undefined;
+  const [tasks, missions, agents] = await Promise.all([
     prisma.task.findMany({
-      where: missionId ? { missionId } : { mission: { status: { notIn: ["CANCELLED"] } } },
+      where: {
+        ...(filter.missionId ? { missionId: filter.missionId } : { mission: { status: { notIn: ["CANCELLED"] } } }),
+        ...(status ? { status } : {}),
+        ...(filter.assigneeId ? { assigneeId: filter.assigneeId } : {}),
+      },
       include: { assignee: true, mission: { select: { id: true, title: true } } },
       orderBy: [{ updatedAt: "desc" }],
       take: 300,
     }),
-    prisma.mission.findMany({ select: { id: true, title: true }, orderBy: { createdAt: "desc" }, take: 50 }),
+    prisma.mission.findMany({ select: { id: true, title: true, status: true }, orderBy: { createdAt: "desc" }, take: 50 }),
+    prisma.agent.findMany({ select: { id: true, name: true, role: true }, orderBy: { order: "asc" } }),
   ]);
-  return { tasks, missions };
+  return { tasks, missions, agents };
 }
 
 export async function getApprovals() {

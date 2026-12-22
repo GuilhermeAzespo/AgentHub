@@ -6,6 +6,7 @@ import { PrismaClient } from "@prisma/client";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { hashPassword, passwordPolicyError } from "./password.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const data = JSON.parse(await readFile(path.join(here, "seed-data.json"), "utf8"));
@@ -81,6 +82,43 @@ async function main() {
   console.log(
     `[seed] ok: ${data.departments.length} departamentos, ${data.agents.length} agentes, ${data.tools.length} ferramentas.`,
   );
+
+  await seedAdmin();
+}
+
+// Admin inicial vindo do ambiente. Só cria se ainda não existir usuário com esse
+// e-mail; nunca sobrescreve a senha de um usuário existente.
+async function seedAdmin() {
+  const email = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || "";
+  const users = await prisma.user.count();
+
+  if (!email || !password) {
+    if (users === 0) {
+      console.warn("[seed] ATENÇÃO: nenhum usuário cadastrado. Defina ADMIN_EMAIL e ADMIN_PASSWORD e rode o seed para conseguir entrar.");
+    } else {
+      console.log("[seed] admin: ADMIN_EMAIL/ADMIN_PASSWORD não definidos; usuários existentes mantidos.");
+    }
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    console.error("[seed] admin: ADMIN_EMAIL inválido; usuário não criado.");
+    return;
+  }
+  const policy = passwordPolicyError(password);
+  if (policy) {
+    console.error(`[seed] admin: ADMIN_PASSWORD fraca (${policy}); usuário não criado.`);
+    return;
+  }
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) {
+    console.log(`[seed] admin: usuário ${email} já existe; senha mantida.`);
+    return;
+  }
+  await prisma.user.create({
+    data: { email, name: process.env.ADMIN_NAME || "Administrador", passwordHash: await hashPassword(password), role: "ADMIN" },
+  });
+  console.log(`[seed] admin: usuário ${email} criado. Depois do primeiro acesso, remova ADMIN_PASSWORD do ambiente.`);
 }
 
 main()

@@ -23,6 +23,8 @@ tests
 vitest.config.ts
 docs
 *.md
+# Originais da marca (a app usa os recortes em public/brand)
+Imagens
 
 # Git / editores / SO
 .git

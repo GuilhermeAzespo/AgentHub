@@ -1,6 +1,8 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { DatePicker } from "./form/DatePicker";
+import { RadioCard } from "./form/Choice";
 
 export function NewMissionForm() {
   const router = useRouter();
@@ -56,7 +58,7 @@ export function NewMissionForm() {
       <div className="grid gap-5 sm:grid-cols-3">
         <div className="grid gap-2">
           <label className="label" htmlFor="deadline">Prazo</label>
-          <input id="deadline" name="deadline" type="date" className="input" />
+          <DatePicker id="deadline" name="deadline" min="today" />
         </div>
         <div className="grid gap-2">
           <label className="label" htmlFor="costLimitUsd">Limite de custo (US$)</label>
@@ -69,20 +71,21 @@ export function NewMissionForm() {
       </div>
       <fieldset className="grid gap-2">
         <legend className="label mb-2">Nível de autonomia</legend>
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 p-3 hover:border-cyan-400/40">
-          <input type="radio" name="autonomy" value="SUPERVISED" defaultChecked className="mt-1 accent-cyan-400" />
-          <span>
-            <span className="block text-sm font-semibold text-white">Supervisionada</span>
-            <span className="text-xs text-slate-400">O plano roda direto. Ações sensíveis (enviar, gastar, apagar, publicar) pedem sua aprovação.</span>
-          </span>
-        </label>
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 p-3 hover:border-cyan-400/40">
-          <input type="radio" name="autonomy" value="RESTRICTED" className="mt-1 accent-cyan-400" />
-          <span>
-            <span className="block text-sm font-semibold text-white">Restrita</span>
-            <span className="text-xs text-slate-400">Você aprova o plano antes de qualquer execução, além das ações sensíveis.</span>
-          </span>
-        </label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <RadioCard
+            name="autonomy"
+            value="SUPERVISED"
+            defaultChecked
+            label="Supervisionada"
+            description="O plano roda direto. Ações sensíveis (enviar, gastar, apagar, publicar) pedem sua aprovação."
+          />
+          <RadioCard
+            name="autonomy"
+            value="RESTRICTED"
+            label="Restrita"
+            description="Você aprova o plano antes de qualquer execução, além das ações sensíveis."
+          />
+        </div>
       </fieldset>
       {error && <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</div>}
       <div className="flex justify-end">

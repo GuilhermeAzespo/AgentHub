@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/persistence/db";
+import { isResponse, requireApiUser } from "@/auth/guard";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const user = await requireApiUser();
+  if (isResponse(user)) return user;
   const { id } = await params;
   const mission = await prisma.mission.findUnique({ where: { id }, select: { status: true } });
   if (!mission) return NextResponse.json({ error: "Missão não encontrada" }, { status: 404 });
@@ -17,7 +20,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
       where: { missionId: id, status: "PENDING" },
       data: { status: "REJECTED", decisionNote: "Missão cancelada", decidedAt: new Date() },
     }),
-    prisma.event.create({ data: { missionId: id, type: "MISSION_CANCELLED", summary: "Missão cancelada pelo usuário." } }),
+    prisma.event.create({ data: { missionId: id, type: "MISSION_CANCELLED", summary: "Missão cancelada pelo usuário.", data: { by: user.email } } }),
   ]);
   return NextResponse.json({ ok: true });
 }

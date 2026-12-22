@@ -50,11 +50,16 @@ MOCK_LATENCY_MS=600
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 RUN_SEED=true
+ADMIN_EMAIL=voce@suaempresa.com
+ADMIN_PASSWORD=uma-senha-forte-com-10+caracteres
+ADMIN_NAME=Seu Nome
+APP_TIMEZONE=America/Sao_Paulo
 ```
 
 - Use a Internal Connection URL do passo 2 e acrescente `?schema=public`.
 - `RUN_SEED=true` **apenas no primeiro deploy** (ver passo 7).
-- Chaves de API só entram aqui, nunca no repositório.
+- `ADMIN_EMAIL`/`ADMIN_PASSWORD` criam o primeiro usuário (só se o e-mail ainda não existir; a senha nunca é sobrescrita). Senha com no mínimo 10 caracteres, letras e números. **Depois do primeiro login, apague `ADMIN_PASSWORD`** do Environment.
+- Chaves de API e senhas só entram aqui, nunca no repositório.
 
 ### 5. Porta e domínio
 Aba **Domains**:
@@ -75,8 +80,11 @@ Aba **Logs** do serviço `app`. Você deve ver:
 All migrations have been successfully applied.
 [entrypoint] RUN_SEED=true: criando/atualizando dados iniciais (idempotente)...
 [seed] ok: 7 departamentos, 7 agentes, 10 ferramentas.
+[seed] admin: usuário voce@suaempresa.com criado. Depois do primeiro acesso, remova ADMIN_PASSWORD do ambiente.
 [entrypoint] Iniciando AgentHub em 0.0.0.0:3000
 ```
+
+Abra o domínio: você cai em `/login`. Entre com `ADMIN_EMAIL`/`ADMIN_PASSWORD`.
 
 Depois abra `https://SEU_DOMINIO/api/health`. A resposta esperada é:
 
@@ -93,9 +101,18 @@ Se `db` vier `"error"`, revise a `DATABASE_URL` (host interno, usuário, senha, 
 - Migrations novas (`prisma/migrations/*`) são aplicadas sozinhas no start do container.
 - Fluxo para mudar o banco: altere `prisma/schema.prisma` → `npm run db:migrate` localmente (gera a migration) → commit → push → deploy.
 
+### Atualizando uma instalação da v0.1 (sem login) para a v0.2
+A v0.2 exige login em todas as telas. No deploy da v0.2, a migration `20261222120000_auth` cria as tabelas de usuários e sessões sozinha (só acrescenta, não mexe nos dados existentes). Para criar o primeiro usuário:
+
+1. No Environment, defina `ADMIN_EMAIL`, `ADMIN_PASSWORD` (e `ADMIN_NAME`, opcional) e `RUN_SEED=true`. Ou, depois do deploy, rode `node prisma/seed.mjs` no **Console** do serviço com essas variáveis definidas.
+2. Faça o deploy, entre em `/login` e confira.
+3. Volte `RUN_SEED=false` e **apague `ADMIN_PASSWORD`**.
+
+O app fica atrás do proxy HTTPS do Easypanel; o cookie de sessão sai com `Secure` automaticamente (o proxy envia `X-Forwarded-Proto: https`).
+
 ## Volumes
 
-Na v0.1 **nenhum volume é necessário** para o app: todos os dados ficam no Postgres, cujo volume é gerenciado pelo próprio serviço do Easypanel. Quando o upload de arquivos for implementado (roadmap, fase 3), crie em **Mounts** um volume, por exemplo `agenthub-uploads`, montado em `/app/data/uploads` e com permissão de escrita para o usuário `nextjs` (uid 1001), ou use um storage S3-compatível.
+Na v0.2 **nenhum volume é necessário** para o app: todos os dados ficam no Postgres, cujo volume é gerenciado pelo próprio serviço do Easypanel. Quando o upload de arquivos for implementado (roadmap, fase 3), crie em **Mounts** um volume, por exemplo `agenthub-uploads`, montado em `/app/data/uploads` e com permissão de escrita para o usuário `nextjs` (uid 1001), ou use um storage S3-compatível.
 
 ## Backups
 Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino S3-compatível).
@@ -110,3 +127,7 @@ Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino 
 | Telas vazias / organograma sem agentes | seed não rodou: `RUN_SEED=true` + deploy, ou `node prisma/seed.mjs` no console |
 | 502 no domínio | porta do domínio diferente de `3000` |
 | Faixa vermelha "Provedor de IA mal configurado" | `LLM_PROVIDER` real sem a chave correspondente |
+| Não consigo entrar / log `[seed] ATENÇÃO: nenhum usuário cadastrado` | admin não foi criado: defina `ADMIN_EMAIL` e `ADMIN_PASSWORD` e rode o seed (veja "Atualizando uma instalação da v0.1") |
+| Log `[seed] admin: ADMIN_PASSWORD fraca` | senha com menos de 10 caracteres ou sem letras e números |
+| "Muitas tentativas de login" | 5 senhas erradas em 15 min (por e-mail ou por IP); espere o tempo indicado |
+| Esqueci a senha do admin | ainda não há tela de redefinição: no Console, defina outro `ADMIN_EMAIL` + `ADMIN_PASSWORD` e rode `node prisma/seed.mjs` para criar um novo administrador |
