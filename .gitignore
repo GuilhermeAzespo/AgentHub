@@ -1,6 +1,7 @@
 # --- Segredos (NUNCA versionar) ---
-Github
-@Github
+# ancorados na raiz: só o arquivo de segredo, não pastas como src/app/api/github
+/Github
+/@Github
 .env
 .env.*
 !.env.example
