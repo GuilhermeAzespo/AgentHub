@@ -4,10 +4,14 @@
 // (image-rendering: pixelated). Tudo é preenchido coluna a coluna, o que gera
 // as "escadinhas" 2:1 nítidas do pixel art isométrico, sem antialiasing.
 //
-// Camadas: fundo + plataforma + corredores (estático, em cache) → fluxos da
-// rede (dinâmico) → cada sala em ordem de profundidade: sala estática (cache)
-// + telas/luzes/personagem (dinâmico). Assim paredes da frente cobrem
-// corretamente o que está atrás.
+// Camadas, de trás para a frente:
+//   céu (gradiente da hora, em cache por minuto) → sol/lua → estrelas → nuvens
+//   → "mundo" (camada própria): cidade + janelas acesas → plataforma e
+//     corredores (cache) → fluxos da rede → cada sala em ordem de profundidade
+//     (sala estática em cache + luz natural, sombras, luminária, telas,
+//     personagem e detalhes) → luz ambiente da hora aplicada só sobre o mundo.
+// O visual noturno é o original (luz ambiente zero); o dia clareia por cima.
+import { lightAt, mixHex, withAlpha, type DayLight } from "./daycycle";
 import {
   iso,
   pathToCenter,
@@ -263,6 +267,59 @@ function rng(seed: number) {
   };
 }
 
+function hash(s: string) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+const mix = mixHex;
+
+/** Bitmap em coordenadas de tela (céu, ícones soltos). */
+function bitmap(ctx: Ctx, x: number, y: number, rows: string[], pal: Record<string, string>) {
+  rows.forEach((row, i) => {
+    for (let j = 0; j < row.length; j++) {
+      const c = pal[row[j]];
+      if (c) {
+        ctx.fillStyle = c;
+        ctx.fillRect(x + j, y + i, 1, 1);
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------- céu (bitmaps)
+const SUN_PX = [
+  "..###..",
+  ".#+++#.",
+  "#+++++#",
+  "#+++++#",
+  "#+++++#",
+  ".#+++#.",
+  "..###..",
+];
+const MOON_PX = [
+  "..###..",
+  ".###...",
+  "###....",
+  "###....",
+  "##+....",
+  ".###...",
+  "..###..",
+];
+const CLOUD_PX = [
+  ["....###.......", "..#######.###.", ".############.", "++++++++++++++"],
+  [".....###...", "..########.", "###########", ".+++++++++."],
+  ["...####......", ".#########...", "############.", "..++++++++++."],
+];
+const Z_PX = ["###", "..#", ".#.", "###"];
+const CLOUDS = [
+  { x: 40, y: 16, speed: 0.06 },
+  { x: 190, y: 30, speed: 0.04 },
+  { x: 300, y: 10, speed: 0.05 },
+  { x: 120, y: 44, speed: 0.03 },
+];
+
 function makeLayer(): { canvas: HTMLCanvasElement; ctx: Ctx } {
   const canvas = document.createElement("canvas");
   canvas.width = SCENE_W;
@@ -274,20 +331,43 @@ function makeLayer(): { canvas: HTMLCanvasElement; ctx: Ctx } {
 
 // ================================================================ renderer
 export class OfficeRenderer {
-  private base: HTMLCanvasElement;
+  /** Contexto do "mundo" (tudo menos o céu); os métodos de desenho usam este. */
+  private readonly ctx: Ctx;
+  private readonly world: HTMLCanvasElement;
+  private city: HTMLCanvasElement;
+  private cityWindows: HTMLCanvasElement;
+  private platform: HTMLCanvasElement;
+  private sky: { key: string; canvas: HTMLCanvasElement } | null = null;
+  private stars: { x: number; y: number; bright: boolean; phase: number }[] = [];
   private roomLayers = new Map<string, HTMLCanvasElement>();
+  private roomOrder = new Map<string, number>();
   private decorLayers: { cell: Cell; canvas: HTMLCanvasElement }[] = [];
   private sheets = new Map<string, ReturnType<typeof buildSpriteSheet>>();
   private paths = new Map<string, Pt[]>();
+  private light: DayLight = lightAt(22 * 60);
 
   constructor(
-    private readonly ctx: Ctx,
+    private readonly out: Ctx,
     private readonly rooms: RoomSlot[],
     freeCells: Cell[],
     agents: { id: string; appearance: Appearance }[],
   ) {
-    this.ctx.imageSmoothingEnabled = false;
-    this.base = this.drawBase();
+    this.out.imageSmoothingEnabled = false;
+    const w = makeLayer();
+    this.world = w.canvas;
+    this.ctx = w.ctx;
+    const r = rng(7);
+    for (let i = 0; i < 70; i++) {
+      this.stars.push({ x: Math.floor(r() * SCENE_W), y: Math.floor(r() * 70), bright: r() > 0.85, phase: Math.floor(r() * 40) });
+    }
+    this.city = makeLayer().canvas;
+    this.cityWindows = makeLayer().canvas;
+    this.drawCity();
+    this.platform = this.drawPlatform();
+    // Ordem estável (embaralhada) em que as luminárias acendem no entardecer.
+    [...rooms]
+      .sort((a, b) => hash(a.agentId) - hash(b.agentId))
+      .forEach((room, i) => this.roomOrder.set(room.agentId, i));
     for (const room of rooms) {
       this.roomLayers.set(room.agentId, this.drawRoom(room));
       this.paths.set(room.agentId, pathToCenter(room.cell));
@@ -296,11 +376,30 @@ export class OfficeRenderer {
     for (const a of agents) this.sheets.set(a.id, buildSpriteSheet(a.appearance));
   }
 
+  /** Define a luz da hora (chamado quando o minuto muda ou com ?hora=). */
+  setLight(light: DayLight) {
+    this.light = light;
+  }
+
   /** Desenha um frame. tick avança ~12 vezes por segundo. */
   render(tick: number, data: SceneData) {
+    const L = this.light;
+    const out = this.out;
+    out.clearRect(0, 0, SCENE_W, SCENE_H);
+    out.drawImage(this.skyCanvas(L), 0, 0);
+    this.drawCelestial(out, L);
+    this.drawStars(out, L, tick);
+    this.drawClouds(out, L, tick);
+
     const ctx = this.ctx;
     ctx.clearRect(0, 0, SCENE_W, SCENE_H);
-    ctx.drawImage(this.base, 0, 0);
+    ctx.drawImage(this.city, 0, 0);
+    if (L.windows > 0.01) {
+      ctx.globalAlpha = Math.min(1, L.windows);
+      ctx.drawImage(this.cityWindows, 0, 0);
+      ctx.globalAlpha = 1;
+    }
+    ctx.drawImage(this.platform, 0, 0);
     this.drawFlows(tick, data);
 
     // Salas e áreas livres em ordem de profundidade.
@@ -318,32 +417,111 @@ export class OfficeRenderer {
       });
     }
     items.sort((a, b) => a.depth - b.depth).forEach((i) => i.draw());
+
+    // Luz ambiente da hora: pinta só os pixels do mundo (source-atop), não o céu.
+    if (L.tintA > 0.005) {
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.fillStyle = withAlpha(L.tint, L.tintA);
+      ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+      ctx.globalCompositeOperation = "source-over";
+    }
+    out.drawImage(this.world, 0, 0);
   }
 
-  // ---------------------------------------------------------------- fundo
-  private drawBase(): HTMLCanvasElement {
-    const { canvas, ctx } = makeLayer();
-    ctx.fillStyle = P.bg;
-    ctx.fillRect(0, 0, SCENE_W, SCENE_H);
-    const r = rng(7);
-    for (let i = 0; i < 70; i++) {
-      ctx.fillStyle = r() > 0.85 ? "#5b6ea8" : P.star;
-      ctx.fillRect(Math.floor(r() * SCENE_W), Math.floor(r() * 70), 1, 1);
+  // ---------------------------------------------------------------- céu
+  /** Gradiente do céu em faixas de 3 px (visual pixel art), refeito 1x por minuto. */
+  private skyCanvas(L: DayLight): HTMLCanvasElement {
+    if (this.sky?.key === L.key) return this.sky.canvas;
+    const { canvas, ctx } = this.sky?.canvas ? { canvas: this.sky.canvas, ctx: this.sky.canvas.getContext("2d")! } : makeLayer();
+    const horizon = 78;
+    // Abaixo do horizonte: névoa da cidade escurecendo até a base (a plataforma "flutua").
+    const ground = mix(L.skyTop, "#050a1c", 0.7);
+    for (let y = 0; y < SCENE_H; y += 3) {
+      if (y < horizon) {
+        const t = y / horizon;
+        ctx.fillStyle = t < 0.5 ? mix(L.skyTop, L.skyMid, t * 2) : mix(L.skyMid, L.skyHorizon, (t - 0.5) * 2);
+      } else {
+        ctx.fillStyle = mix(L.skyHorizon, ground, Math.min(1, (y - horizon) / 36));
+      }
+      ctx.fillRect(0, y, SCENE_W, 3);
     }
-    // Silhueta da cidade ao fundo (direita e esquerda)
+    this.sky = { key: L.key, canvas };
+    return canvas;
+  }
+
+  /** Sol e lua em arco, atrás dos prédios. */
+  private drawCelestial(ctx: Ctx, L: DayLight) {
+    const pos = (t: number) => ({ x: Math.round(14 + t * (SCENE_W - 28)), y: Math.round(74 - Math.sin(Math.PI * t) * 62) });
+    if (L.sun != null) {
+      const p = pos(L.sun);
+      const low = 1 - L.sunAltitude;
+      const core = mix("#fff7c2", "#fb923c", Math.min(1, low * 1.3));
+      ctx.fillStyle = withAlpha(core, 0.22);
+      ctx.fillRect(p.x - 6, p.y - 4, 13, 9);
+      ctx.fillRect(p.x - 4, p.y - 6, 9, 13);
+      bitmap(ctx, p.x - 3, p.y - 3, SUN_PX, { "#": core, "+": mix(core, "#ffffff", 0.5) });
+    }
+    if (L.moon != null) {
+      const p = pos(L.moon);
+      ctx.fillStyle = "#c7d2fe14";
+      ctx.fillRect(p.x - 5, p.y - 3, 11, 7);
+      ctx.fillRect(p.x - 3, p.y - 5, 7, 11);
+      bitmap(ctx, p.x - 3, p.y - 3, MOON_PX, { "#": "#e2e8f0", "+": "#94a3b8" });
+    }
+  }
+
+  private drawStars(ctx: Ctx, L: DayLight, tick: number) {
+    if (L.stars < 0.02) return;
+    for (const s of this.stars) {
+      // Brilho suave: cada estrela "respira" no seu ritmo (estático com movimento reduzido).
+      const tw = (tick + s.phase) % 40 < 4 ? 0.45 : 1;
+      ctx.fillStyle = withAlpha(s.bright ? "#8ea2e0" : "#4a5a92", L.stars * tw);
+      ctx.fillRect(s.x, s.y, 1, 1);
+      if (s.bright && L.stars > 0.6 && (tick + s.phase) % 40 < 2) {
+        ctx.fillStyle = withAlpha("#c7d2fe", L.stars * 0.7);
+        ctx.fillRect(s.x - 1, s.y, 3, 1);
+        ctx.fillRect(s.x, s.y - 1, 1, 3);
+      }
+    }
+  }
+
+  /** Nuvens pixeladas passando devagar (paradas com movimento reduzido). */
+  private drawClouds(ctx: Ctx, L: DayLight, tick: number) {
+    if (L.clouds < 0.02) return;
+    const span = SCENE_W + 40;
+    CLOUDS.forEach((c, i) => {
+      const x = Math.round(((c.x + tick * c.speed) % span + span) % span) - 30;
+      bitmap(ctx, x, c.y, CLOUD_PX[i % CLOUD_PX.length], {
+        "#": withAlpha(L.cloudColor, L.clouds * 0.9),
+        "+": withAlpha(mix(L.cloudColor, L.skyMid, 0.35), L.clouds * 0.9),
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- cidade e plataforma
+  /** Silhueta da cidade (mundo) + janelas acesas em camada separada (acendem no entardecer). */
+  private drawCity() {
+    const sil = this.city.getContext("2d")!;
+    const win = this.cityWindows.getContext("2d")!;
     const city = (x0: number, w: number, seed: number) => {
       const rr = rng(seed);
       let x = x0;
       while (x < x0 + w) {
         const bw = 6 + Math.floor(rr() * 8);
         const bh = 18 + Math.floor(rr() * 34);
-        ctx.fillStyle = "#081030";
-        ctx.fillRect(x, 70 - bh, bw, bh + 30);
+        sil.fillStyle = "#081030";
+        sil.fillRect(x, 70 - bh, bw, bh + 30);
+        sil.fillStyle = "#0c1640";
+        sil.fillRect(x, 70 - bh, 1, bh + 30); // aresta iluminada
         for (let wy = 70 - bh + 3; wy < 70; wy += 3) {
           for (let wx = x + 1; wx < x + bw - 1; wx += 2) {
-            if (rr() > 0.72) {
-              ctx.fillStyle = rr() > 0.5 ? "#f59e0b55" : "#22d3ee44";
-              ctx.fillRect(wx, wy, 1, 1);
+            const lit = rr();
+            const warm = rr() > 0.5;
+            sil.fillStyle = "#0e1a48"; // janela apagada (de dia)
+            sil.fillRect(wx, wy, 1, 1);
+            if (lit > 0.72) {
+              win.fillStyle = warm ? "#f59e0b88" : "#22d3ee66";
+              win.fillRect(wx, wy, 1, 1);
             }
           }
         }
@@ -352,7 +530,10 @@ export class OfficeRenderer {
     };
     city(262, 98, 11);
     city(0, 70, 23);
+  }
 
+  private drawPlatform(): HTMLCanvasElement {
+    const { canvas, ctx } = makeLayer();
     // Plataforma
     box(ctx, 0, 0, 24, 24, -7, 0, P.ground, P.groundSide, "#050918");
     for (let x = 0; x < 24; x++) for (let y = 0; y < 24; y++) if ((x + y) % 2) floorQuad(ctx, x, y, x + 1, y + 1, 0, P.groundAlt);
@@ -421,6 +602,12 @@ export class OfficeRenderer {
     floorQuad(ctx, mid + 1.6, y0 + 0.9, mid + 1.8, y0 + 1.1, 7, "#94a3b8"); // mouse
     if (room.theme === "pesquisa") this.globe(ctx, dx0 + 0.3, y0 + 0.75);
     else box(ctx, dx0 + 0.2, y0 + 0.7, dx0 + 0.45, y0 + 0.95, 7, 10, "#e2e8f0", "#cbd5e1", "#94a3b8"); // caneca
+    // Luminária de mesa (a luz é desenhada a cada frame, conforme a hora)
+    const lamp = this.lampPos(room);
+    box(ctx, lamp.x - 0.15, lamp.y - 0.15, lamp.x + 0.15, lamp.y + 0.15, 7, 8, "#334155", "#1e293b", "#172033");
+    const stem = iso(lamp.x, lamp.y, 8);
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(stem.x, stem.y - 6, 1, 6);
 
     // Props de chão
     this.plant(ctx, x0 + 0.6, y1 - 0.7, 0);
@@ -435,6 +622,12 @@ export class OfficeRenderer {
       box(ctx, x0 + 0.3, y1 - 2.4, x0 + 0.55, y1 - 0.9, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
     }
     return canvas;
+  }
+
+  /** Posição da luminária na mesa: ponta direita, ou frente-esquerda se houver 3 monitores. */
+  private lampPos(room: RoomSlot): { x: number; y: number } {
+    const { x0, x1, y0 } = room.rect;
+    return THEME[room.theme].monitors >= 3 ? { x: x0 + 1.4, y: y0 + 1.1 } : { x: x1 - 1.3, y: y0 + 0.75 };
   }
 
   private monitorSlots(room: RoomSlot): { x0: number; x1: number }[] {
@@ -527,6 +720,43 @@ export class OfficeRenderer {
     line(ctx, iso(x0, y1), iso(x1, y1), edge + pulse);
     line(ctx, iso(x1, y0), iso(x1, y1), edge + pulse);
 
+    const L = this.light;
+    const seatW = { x: (x0 + x1) / 2 + 0.9, y: y0 + 1.9 };
+
+    // Luz natural entrando pela fachada (feixe no piso) e sombra do personagem:
+    // de manhã aponta para oeste, à tarde para leste; mais longa com o sol baixo.
+    if (L.daylight > 0.02 && L.sun != null) {
+      const long = 1 - L.sunAltitude;
+      const dir = L.sun < 0.5 ? -1 : 1;
+      const bx = dir < 0 ? x1 - 2.4 - long * 1.2 : x0 + 0.6;
+      ctx.globalAlpha = L.daylight * 0.22;
+      floorQuad(ctx, bx, y0 + 2.2, bx + 1.6 + long * 1.2, y1 - 0.4, 0, L.daylightColor);
+      ctx.globalAlpha = L.daylight * 0.35;
+      const len = 0.5 + long * 2.2;
+      floorQuad(ctx, Math.min(seatW.x, seatW.x - dir * len), seatW.y - 0.15, Math.max(seatW.x, seatW.x - dir * len), seatW.y + 0.35, 0, "#020617");
+      ctx.globalAlpha = 1;
+    }
+
+    // Luminária: acende no entardecer, uma sala de cada vez; quem trabalha
+    // fica com a luz acesa sempre que já está escuro.
+    const order = this.roomOrder.get(room.agentId) ?? 0;
+    const n = Math.max(1, this.rooms.length);
+    let lampOn = Math.max(0, Math.min(1, (L.lamps - order / (n + 1)) * (n + 1)));
+    if ((v === "working" || v === "reviewing") && L.lamps > 0.05) lampOn = 1;
+    const lamp = this.lampPos(room);
+    const bulb = iso(lamp.x, lamp.y, 14);
+    if (lampOn > 0.02) {
+      ctx.globalAlpha = lampOn * 0.16;
+      floorQuad(ctx, lamp.x - 1.6, lamp.y + 0.3, lamp.x + 1.4, lamp.y + 2.6, 0, "#fde68a");
+      ctx.globalAlpha = lampOn * 0.3;
+      floorQuad(ctx, lamp.x - 0.9, y0 + 0.3, lamp.x + 0.9, y0 + 1.3, 7, "#fde68a");
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = lampOn > 0.5 ? "#fde68a" : lampOn > 0.02 ? "#a89a6a" : "#64748b";
+    ctx.fillRect(bulb.x - 1, bulb.y, 3, 1);
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(bulb.x - 1, bulb.y - 1, 3, 1);
+
     if (room.theme === "diretoria") this.atlasCore(room, tick, data);
     this.wallDecorFrame(room, tick, v);
 
@@ -565,6 +795,28 @@ export class OfficeRenderer {
     } else if (on && v === "working" && tick % 16 < 2) {
       ctx.fillStyle = "#ffffff55"; // brilho da tela refletido
       ctx.fillRect(sx + 3, sy + 1, 6, 1);
+    }
+
+    // Detalhes vivos do período (só visuais; não mudam status nem regras).
+    if (v === "idle") {
+      if ((L.phase === "morning" || L.phase === "dawn") && room.theme !== "pesquisa") {
+        // Vapor do café na caneca
+        const mug = iso(x0 + 1 + 0.32, y0 + 0.82, 10);
+        const f = tick % 12;
+        ctx.fillStyle = "#e2e8f0aa";
+        ctx.fillRect(mug.x + (f < 6 ? 0 : 1), mug.y - 2 - Math.floor(f / 4), 1, 1);
+        ctx.fillStyle = "#e2e8f066";
+        ctx.fillRect(mug.x + (f < 6 ? 1 : 0), mug.y - 4 - Math.floor(f / 4), 1, 1);
+      } else if (L.phase === "night") {
+        // "Zzz" discreto subindo
+        const f = tick % 36;
+        const zs: [number, number][] = [[0, 0], [4, -5], [8, -10]];
+        zs.forEach(([dx, dy], i) => {
+          if (f < i * 8) return;
+          const rise = Math.floor((f - i * 8) / 6);
+          bitmap(ctx, sx + 10 + dx, sy - 2 + dy - rise, Z_PX, { "#": i === 2 ? "#c7d2fe" : "#c7d2fe88" });
+        });
+      }
     }
   }
 

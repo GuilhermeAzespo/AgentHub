@@ -132,7 +132,31 @@ Em `/escritorio`, a corporação aparece como um escritório isométrico em pixe
 
 As linhas ciano/violeta entre as salas e o Atlas mostram delegação, revisão, aprovação e entrega, com pacotes animados. O topo mostra quem está trabalhando agora, as missões ativas, as aprovações pendentes e o custo do dia (no fuso `APP_TIMEZONE`). Clicar numa sala ou na plaquinha abre um painel com tarefa atual, ferramentas, atividades e mensagens.
 
-Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática. Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULADO**.
+### Ciclo de dia, tarde e noite
+
+O escritório acompanha o **relógio do seu computador** (hora e fuso do navegador, nunca do servidor). A hora é conferida a cada virada de minuto e quando você volta para a aba. No topo da cena, um relógio mostra a hora, o ícone (sol, sol baixo ou lua) e o nome da fase.
+
+| Fase | Horário | Visual |
+|---|---|---|
+| Amanhecer | 05h30–07h00 | céu rosa/laranja, sol nascendo atrás da cidade, luminárias apagando |
+| Manhã | 07h00–12h00 | céu azul, nuvens passando, luz natural forte, sombras curtas, café fumegando para quem está ocioso |
+| Tarde | 12h00–17h30 | luz dourada, sol descendo, sombras mais longas |
+| Entardecer | 17h30–19h00 | céu laranja → rosa → violeta, luminárias acendendo uma a uma, janelas da cidade acendendo |
+| Noite | 19h00–05h30 | o visual original: céu escuro, estrelas, lua, cidade acesa, luminárias e telas como luz principal; "Zzz" discreto para quem está ocioso |
+
+A transição é **contínua**: [src/office/daycycle.ts](src/office/daycycle.ts) define pontos de referência ao longo das 24 h (cores do céu, cor e força da luz ambiente, estrelas, nuvens, janelas, luminárias e luz natural) e interpola linearmente para o minuto atual. Sol e lua andam em arco entre o nascer e o pôr. A luz ambiente é uma camada de cor aplicada só sobre o "mundo" (não sobre o céu); à noite ela é zero, então o visual noturno é o original. Nada disso altera status, tarefas ou regras dos agentes.
+
+**Testar uma fase sem esperar o relógio:** acrescente `?hora=HH:MM` à URL, por exemplo:
+
+- `/escritorio?hora=08:00` (manhã)
+- `/escritorio?hora=15:30` (tarde)
+- `/escritorio?hora=18:15` (entardecer)
+- `/escritorio?hora=22:00` (noite)
+- `/escritorio?hora=06:15` (amanhecer)
+
+Com o parâmetro, o relógio mostra a marca **hora simulada**. Ele só muda o visual daquela aba (não grava nada) e funciona também em produção. Sem o parâmetro, vale sempre o relógio real.
+
+Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática (sem nuvens nem estrelas piscando), mas a fase do dia continua correta. Balões e plaquinhas são posicionados por uma função pura ([src/office/labels.ts](src/office/labels.ts)) que evita sobreposição entre eles e sobre os personagens; de dia, ficam mais opacos para manter o contraste. Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULADO**.
 
 ## Componentes de formulário
 

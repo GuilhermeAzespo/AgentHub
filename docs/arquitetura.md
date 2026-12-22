@@ -74,6 +74,8 @@ banco ─▶ getOfficeSnapshot() ─▶ GET /api/office ─▶ OfficeView (polli
 
 Não há estado próprio da animação: cada snapshot recalcula o visual de cada agente e os fluxos (delegação, revisão, aprovação, entrega) a partir de tarefas, missões e aprovações. A animação em si (quadros do sprite, pacotes nas linhas) é só função do tempo. As salas são atribuídas por departamento a uma grade 3×3 (Atlas no centro); departamentos novos ocupam as células livres e o excedente aparece apenas nos cards.
 
+**Ciclo do dia:** `useDayClock` lê a hora do navegador (ou `?hora=`) com um timer alinhado à virada do minuto; `lightAt(minutos)` ([src/office/daycycle.ts](../src/office/daycycle.ts)) interpola os pontos de referência do dia e o `OfficeRenderer` recebe essa luz por `setLight`. Ordem de desenho: céu (cache por minuto) → sol/lua → estrelas → nuvens → camada do mundo (cidade + janelas, plataforma, fluxos, salas com luz natural, sombras e luminárias) → luz ambiente aplicada com `source-atop` só sobre o mundo. A animação continua no mesmo ticker; não há timers de animação extras.
+
 ## Fluxo de orquestração
 
 ```

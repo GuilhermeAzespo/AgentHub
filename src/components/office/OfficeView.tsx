@@ -4,8 +4,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OfficeSnapshot } from "@/lib/office-data";
+import { formatHHMM, PHASE_LABEL, phaseAt, type DayPhase } from "@/office/daycycle";
 import { SCENE_H, SCENE_W } from "@/office/geometry";
 import { AgentPanel } from "./AgentPanel";
+import { useDayClock } from "./useDayClock";
 import { CharacterCanvas } from "./CharacterCanvas";
 import { OfficeScene } from "./OfficeScene";
 import { FLOW_LEGEND, VISUAL_LABEL, VISUAL_TONE } from "./visual-labels";
@@ -57,6 +59,7 @@ function useOfficeSnapshot(initial: OfficeSnapshot) {
 
 export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   const { snap, stale } = useOfficeSnapshot(initial);
+  const clock = useDayClock();
   const [selected, setSelected] = useState<string | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -139,6 +142,18 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
     </span>
   );
 
+  // Relógio da fase do dia + selo de simulação (no canto da cena ou na linha de status).
+  const status = (
+    <span className="flex flex-wrap items-center gap-2">
+      {clock.ready && <PhaseClock minutes={clock.minutes} forced={clock.forced} />}
+      {snap.isMock && (
+        <span className="whitespace-nowrap rounded-full border border-amber-400/40 bg-navy-950/80 px-3 py-1 text-xs font-semibold text-amber-300">
+          SIMULAÇÃO · MockProvider
+        </span>
+      )}
+    </span>
+  );
+
   return (
     <>
       <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -153,11 +168,6 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
           <Kpi label={`Custo do dia${snap.isMock ? " (simulado)" : ""}`} value={money(s.costTodayUsd)} accent="from-emerald-400" />
         </div>
         <div className="flex items-center gap-3">
-          {snap.isMock && (
-            <span className="whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-400/10 px-3 py-1 text-xs font-semibold text-amber-300">
-              SIMULAÇÃO · MockProvider
-            </span>
-          )}
           {stale && <span className="text-xs text-rose-300">sem conexão — tentando de novo…</span>}
           <Link href="/missoes/nova" className="btn-primary whitespace-nowrap">+ Nova missão</Link>
         </div>
@@ -166,6 +176,7 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
       {!fixed && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs text-slate-400">
           {missionLine}
+          {status}
           {legend}
         </div>
       )}
@@ -182,8 +193,9 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
             {legend}
           </div>
         )}
+        {fixed && <div className="absolute right-3 top-3 z-20">{status}</div>}
         {scale >= 2 ? (
-          <OfficeScene snapshot={snap} scale={scale} onSelect={select} selectedId={selected} />
+          <OfficeScene snapshot={snap} scale={scale} onSelect={select} selectedId={selected} minutes={clock.minutes} />
         ) : scale > 0 ? (
           <OfficeCards snap={snap} onSelect={select} />
         ) : (
@@ -200,9 +212,9 @@ function Kpi({ label, value, accent, href, live, warn }: { label: string; value:
   const body = (
     <div className={`card relative overflow-hidden px-3 py-2 ${warn ? "border-amber-400/30" : ""}`}>
       <div className={`absolute inset-x-0 top-0 h-px bg-gradient-to-r ${accent} to-transparent`} />
-      <div className="label flex items-center gap-2 truncate text-[10px]">
-        {label}
-        {live && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />}
+      <div className="label flex items-start gap-1.5 text-[10px] leading-tight tracking-[0.08em]">
+        <span>{label}</span>
+        {live && <span className="mt-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />}
       </div>
       <div className="mt-0.5 font-display text-lg font-bold leading-tight text-white">{value}</div>
     </div>
@@ -213,6 +225,46 @@ function Kpi({ label, value, accent, href, live, warn }: { label: string; value:
     </Link>
   ) : (
     body
+  );
+}
+
+/** Relógio local com o ícone e o nome da fase do dia. */
+function PhaseClock({ minutes, forced }: { minutes: number; forced: boolean }) {
+  const phase = phaseAt(minutes);
+  return (
+    <span
+      className="flex items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-navy-900/80 px-3 py-1 text-xs text-slate-200"
+      title={forced ? "Hora simulada pelo parâmetro ?hora= da URL" : "Hora local do seu computador"}
+    >
+      <PhaseIcon phase={phase} />
+      <span className="font-mono font-semibold tabular-nums text-white">{formatHHMM(minutes)}</span>
+      <span className="text-slate-400">{PHASE_LABEL[phase]}</span>
+      {forced && <span className="rounded bg-violet-400/15 px-1.5 text-[10px] font-semibold text-violet-300">hora simulada</span>}
+    </span>
+  );
+}
+
+/** Ícones pixel (SVG em grade) para sol, sol baixo e lua. */
+function PhaseIcon({ phase }: { phase: DayPhase }) {
+  const common = { width: 14, height: 14, viewBox: "0 0 7 7", shapeRendering: "crispEdges" as const, "aria-hidden": true };
+  if (phase === "night") {
+    return (
+      <svg {...common} className="text-indigo-200">
+        <path fill="currentColor" d="M2 0h3v1H3v1H2v3h1v1h2v1H2V6H1V5H0V2h1V1h1z" />
+      </svg>
+    );
+  }
+  if (phase === "dawn" || phase === "dusk") {
+    return (
+      <svg {...common} className="text-orange-300">
+        <path fill="currentColor" d="M2 2h3v1h1v2H1V3h1zM0 6h7v1H0zM3 0h1v1H3zM0 3h1v1H0zM6 3h1v1H6z" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common} className={phase === "afternoon" ? "text-amber-300" : "text-yellow-200"}>
+      <path fill="currentColor" d="M2 1h3v1h1v3H5v1H2V5H1V2h1zM3 0h1v1H3zM3 6h1v1H3zM0 3h1v1H0zM6 3h1v1H6z" />
+    </svg>
   );
 }
 

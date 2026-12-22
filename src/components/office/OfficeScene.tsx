@@ -4,7 +4,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OfficeSnapshot } from "@/lib/office-data";
-import { assignRooms, roomAnchors, SCENE_H, SCENE_W, unproject, insideRect, type RoomSlot } from "@/office/geometry";
+import { lightAt } from "@/office/daycycle";
+import { assignRooms, SCENE_H, SCENE_W, unproject, insideRect } from "@/office/geometry";
+import { labelSizes, layoutLabels, type Rect } from "@/office/labels";
 import { OfficeRenderer, type SceneAgent } from "@/office/render";
 import { appearanceFor } from "@/office/sprites";
 import { subscribeTicker, usePrefersReducedMotion } from "./ticker";
@@ -15,11 +17,14 @@ export function OfficeScene({
   scale,
   onSelect,
   selectedId,
+  minutes,
 }: {
   snapshot: OfficeSnapshot;
   scale: number;
   onSelect: (agentId: string, trigger: HTMLElement | null) => void;
   selectedId: string | null;
+  /** hora local do usuário (minutos desde 00:00) para o ciclo do dia */
+  minutes: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -63,6 +68,9 @@ export function OfficeScene({
 
   const rendererRef = useRef<OfficeRenderer | null>(null);
   const tickRef = useRef(0);
+  const light = useMemo(() => lightAt(minutes), [minutes]);
+  const lightRef = useRef(light);
+  lightRef.current = light;
 
   useEffect(() => {
     const ctx = canvasRef.current?.getContext("2d");
@@ -73,14 +81,16 @@ export function OfficeScene({
       layout.freeCells,
       snapshot.agents.map((a) => ({ id: a.id, appearance: appearances.get(a.id)! })),
     );
+    rendererRef.current.setLight(lightRef.current);
     rendererRef.current.render(tickRef.current, dataRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout, appearances]);
 
-  // Redesenha quando chegam dados novos (importante com movimento reduzido).
+  // Redesenha quando chegam dados novos ou a hora muda (importante com movimento reduzido).
   useEffect(() => {
+    rendererRef.current?.setLight(light);
     rendererRef.current?.render(tickRef.current, dataRef.current);
-  }, [snapshot]);
+  }, [snapshot, light]);
 
   // Animação: só roda com a cena visível na tela e sem prefers-reduced-motion.
   const [visible, setVisible] = useState(true);
@@ -100,6 +110,17 @@ export function OfficeScene({
   }, [reduced, visible]);
 
   const byId = new Map(snapshot.agents.map((a) => [a.id, a]));
+
+  // Etiquetas sem sobreposição (balões e plaquinhas), recalculadas com os dados.
+  const labels = layoutLabels(
+    layout.rooms.map((room) => {
+      const v = snapshot.visuals[room.agentId];
+      return { room, ...labelSizes(scale, v?.progress != null, v?.visual === "awaiting_approval") };
+    }),
+    scale,
+  );
+  // De dia a cena fica clara: etiquetas mais opacas para manter o contraste.
+  const bright = light.tintA > 0.12;
 
   const onCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -130,12 +151,15 @@ export function OfficeScene({
       {layout.rooms.map((room) => {
         const a = byId.get(room.agentId);
         const v = snapshot.visuals[room.agentId];
-        if (!a || !v) return null;
+        const pos = labels.get(room.agentId);
+        if (!a || !v || !pos) return null;
         return (
           <RoomOverlay
             key={room.agentId}
-            room={room}
-            scale={scale}
+            small={scale < 3}
+            bright={bright}
+            bubbleRect={pos.bubble}
+            plaqueRect={pos.plaque}
             agent={a}
             visual={v}
             selected={selectedId === a.id}
@@ -148,37 +172,37 @@ export function OfficeScene({
 }
 
 function RoomOverlay({
-  room,
-  scale,
+  small,
+  bright,
+  bubbleRect,
+  plaqueRect,
   agent,
   visual: v,
   selected,
   onSelect,
 }: {
-  room: RoomSlot;
-  scale: number;
+  small: boolean;
+  bright: boolean;
+  bubbleRect: Rect;
+  plaqueRect: Rect;
   agent: OfficeSnapshot["agents"][number];
   visual: OfficeSnapshot["visuals"][string];
   selected: boolean;
   onSelect: (el: HTMLElement) => void;
 }) {
-  const anchors = roomAnchors(room.rect);
   const tone = VISUAL_TONE[v.visual];
-  const small = scale < 3;
-  const bubbleW = small ? 124 : 172;
-  const center = room.cell.cx === 1 && room.cell.cy === 1;
-  // Balão acima do canto do fundo da sala; plaquinha no canto esquerdo do piso.
-  const bubble = { left: anchors.top.x * scale - bubbleW / 2, top: anchors.top.y * scale - (small ? 34 : 46) + (center ? 4 * scale : 0) };
-  const plaque = { left: anchors.left.x * scale + 6 * scale, top: anchors.left.y * scale - 9 * scale };
   const label = `${agent.name}, ${agent.role}. ${VISUAL_LABEL[v.visual]}${v.taskTitle ? `: ${v.taskTitle}` : ""}.`;
+  const bg = bright ? "bg-navy-950/95 shadow-xl shadow-black/40" : "bg-navy-950/85 shadow-lg";
 
   return (
     <>
+      {/* Balão: a base fica presa ao fim do retângulo reservado (cresce para cima). */}
       <div
-        className={`pointer-events-none absolute rounded-lg border bg-navy-950/85 px-2 py-1.5 shadow-lg backdrop-blur-sm ${tone.bubble}`}
-        style={{ ...bubble, width: bubbleW }}
+        className={`pointer-events-none absolute rounded-lg border px-2 py-1 backdrop-blur-sm ${bg} ${tone.bubble}`}
+        style={{ left: bubbleRect.x, top: bubbleRect.y + bubbleRect.h, width: bubbleRect.w, transform: "translateY(-100%)" }}
+        title={v.bubble}
       >
-        <div className={`line-clamp-2 leading-tight ${small ? "text-[9.5px]" : "text-[11px]"} ${tone.text}`}>{v.bubble}</div>
+        <div className={`truncate leading-snug ${small ? "text-[10px]" : "text-[11.5px]"} ${tone.text}`}>{v.bubble}</div>
         {v.progress !== null && (
           <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/10" role="presentation">
             <div className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} style={{ width: `${Math.round(v.progress * 100)}%` }} />
@@ -198,15 +222,15 @@ function RoomOverlay({
         onClick={(e) => onSelect(e.currentTarget)}
         aria-label={`Abrir detalhes: ${label}`}
         aria-pressed={selected}
-        className={`absolute flex items-center gap-1.5 rounded-md border bg-navy-950/90 px-2 py-1 text-left shadow-md transition hover:border-cyan-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-          selected ? "border-cyan-400 shadow-glow" : "border-white/15"
-        }`}
-        style={plaque}
+        className={`absolute flex items-center gap-1.5 overflow-hidden rounded-md border px-2 text-left transition hover:border-cyan-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+          bright ? "bg-navy-950/95 shadow-lg shadow-black/40" : "bg-navy-950/90 shadow-md"
+        } ${selected ? "border-cyan-400 shadow-glow" : "border-white/15"}`}
+        style={{ left: plaqueRect.x, top: plaqueRect.y, width: plaqueRect.w, height: plaqueRect.h }}
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} aria-hidden />
-        <span className="leading-none">
-          <span className={`block font-display font-bold text-white ${small ? "text-[11px]" : "text-[13px]"}`}>{agent.name}</span>
-          {!small && <span className="block text-[9.5px] text-slate-400">{agent.role}</span>}
+        <span className="min-w-0 leading-none">
+          <span className={`block truncate font-display font-bold text-white ${small ? "text-[11px]" : "text-[13px]"}`}>{agent.name}</span>
+          {!small && <span className="mt-0.5 block truncate text-[9.5px] text-slate-400">{agent.role}</span>}
         </span>
       </button>
     </>
