@@ -61,6 +61,7 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   const { snap, stale } = useOfficeSnapshot(initial);
   const clock = useDayClock();
   const [selected, setSelected] = useState<string | null>(null);
+  const [legendOpen, setLegendOpen] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
 
   // Escala inteira (pixels nítidos). No desktop, a cena ocupa exatamente o resto
@@ -122,33 +123,55 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   const s = snap.summary;
   const mission = snap.missions[0];
 
+  // Situação da missão: uma linha discreta sob o título (não ocupa a cena).
   const missionLine = mission ? (
-    <Link href={`/missoes/${mission.id}`} className="flex min-w-0 items-center gap-2 text-slate-300 hover:text-white">
-      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-400" />
+    <Link href={`/missoes/${mission.id}`} className="flex min-w-0 items-center gap-1.5 text-slate-300 hover:text-white">
+      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />
       <span className="truncate">
-        Missão em andamento: <strong className="text-white">{mission.title}</strong> · {Math.round(mission.progress * 100)}%
+        <strong className="font-semibold text-white">{mission.title}</strong> · {Math.round(mission.progress * 100)}%
       </span>
     </Link>
   ) : (
-    <span>Nenhuma missão em andamento — a equipe está aguardando.</span>
+    <span className="text-slate-500">Nenhuma missão em andamento</span>
   );
+
+  // Legenda: aparece sozinha só quando há linhas ativas na cena; senão fica recolhida.
+  const hasFlows = snap.flows.length > 0;
+  const showLegend = hasFlows || legendOpen;
   const legend = (
-    <span className="flex flex-wrap gap-3" aria-label="Legenda das linhas da rede">
-      {FLOW_LEGEND.map((l) => (
-        <span key={l.kind} className="flex items-center gap-1.5">
-          <span className={`h-1.5 w-3 rounded-full ${l.color}`} /> {l.label}
+    <span className="flex items-center gap-2">
+      {!hasFlows && (
+        <button
+          type="button"
+          onClick={() => setLegendOpen((o) => !o)}
+          aria-expanded={legendOpen}
+          className="rounded-full border border-white/10 bg-navy-950/80 px-2.5 py-0.5 text-[11px] text-slate-400 hover:text-white"
+        >
+          Legenda
+        </button>
+      )}
+      {showLegend && (
+        <span className="flex flex-wrap gap-3 rounded-full bg-navy-950/80 px-2.5 py-1 text-[11px] text-slate-400" aria-label="Legenda das linhas da rede">
+          {FLOW_LEGEND.map((l) => (
+            <span key={l.kind} className="flex items-center gap-1.5">
+              <span className={`h-1.5 w-3 rounded-full ${l.color}`} /> {l.label}
+            </span>
+          ))}
         </span>
-      ))}
+      )}
     </span>
   );
 
-  // Relógio da fase do dia + selo de simulação (no canto da cena ou na linha de status).
+  // Relógio da fase do dia + selo de simulação, pequenos.
   const status = (
-    <span className="flex flex-wrap items-center gap-2">
+    <span className="flex flex-wrap items-center gap-1.5">
       {clock.ready && <PhaseClock minutes={clock.minutes} forced={clock.forced} />}
       {snap.isMock && (
-        <span className="whitespace-nowrap rounded-full border border-amber-400/40 bg-navy-950/80 px-3 py-1 text-xs font-semibold text-amber-300">
-          SIMULAÇÃO · MockProvider
+        <span
+          className="whitespace-nowrap rounded-full border border-amber-400/30 bg-navy-950/80 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300"
+          title="Respostas, ferramentas e custos simulados pelo MockProvider"
+        >
+          SIMULAÇÃO
         </span>
       )}
     </span>
@@ -156,16 +179,16 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
 
   return (
     <>
-      <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-2">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-white">Escritório virtual</h1>
-          <p className="mt-0.5 text-xs text-slate-400">Estado real de agentes, tarefas e execuções.</p>
+          <h1 className="font-display text-2xl font-bold leading-tight tracking-tight text-white">Escritório virtual</h1>
+          <div className="mt-0.5 max-w-[320px] text-xs">{missionLine}</div>
         </div>
-        <div className="grid min-w-[min(100%,560px)] flex-1 grid-cols-2 gap-2 sm:grid-cols-4">
-          <Kpi label="Trabalhando agora" value={`${s.working}/${snap.agents.length}`} accent="from-cyan-400" live={s.working > 0} />
-          <Kpi label="Missões ativas" value={String(s.activeMissions)} accent="from-violet-400" href="/missoes" />
-          <Kpi label="Aprovações pendentes" value={String(s.pendingApprovals)} accent="from-amber-400" href="/aprovacoes" warn={s.pendingApprovals > 0} />
-          <Kpi label={`Custo do dia${snap.isMock ? " (simulado)" : ""}`} value={money(s.costTodayUsd)} accent="from-emerald-400" />
+        <div className="card flex min-w-[min(100%,520px)] flex-1 flex-wrap divide-x divide-white/[0.06] overflow-hidden">
+          <Stat label="Trabalhando agora" value={`${s.working}/${snap.agents.length}`} live={s.working > 0} />
+          <Stat label="Missões ativas" value={String(s.activeMissions)} href="/missoes" />
+          <Stat label="Aprovações pendentes" value={String(s.pendingApprovals)} href="/aprovacoes" warn={s.pendingApprovals > 0} />
+          <Stat label={`Custo do dia${snap.isMock ? " (simulado)" : ""}`} value={money(s.costTodayUsd)} />
         </div>
         <div className="flex items-center gap-3">
           {stale && <span className="text-xs text-rose-300">sem conexão — tentando de novo…</span>}
@@ -175,7 +198,6 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
 
       {!fixed && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs text-slate-400">
-          {missionLine}
           {status}
           {legend}
         </div>
@@ -186,13 +208,7 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
         className={`card relative overflow-hidden p-2 ${fixed ? "flex items-center justify-center" : "sm:p-3"}`}
         style={fixed ? { height: fit.height! } : undefined}
       >
-        {fixed && (
-          // No modo tela cheia, missão e legenda ficam no canto do céu (área vazia da cena).
-          <div className="pointer-events-none absolute left-3 top-3 z-20 flex max-w-[min(42%,460px)] flex-col gap-1.5 rounded-lg bg-navy-950/70 px-3 py-2 text-[11px] text-slate-400 backdrop-blur-sm">
-            <div className="pointer-events-auto">{missionLine}</div>
-            {legend}
-          </div>
-        )}
+        {fixed && <div className="absolute left-3 top-3 z-20">{legend}</div>}
         {fixed && <div className="absolute right-3 top-3 z-20">{status}</div>}
         {scale >= 2 ? (
           <OfficeScene snapshot={snap} scale={scale} onSelect={select} selectedId={selected} minutes={clock.minutes} />
@@ -208,19 +224,19 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   );
 }
 
-function Kpi({ label, value, accent, href, live, warn }: { label: string; value: string; accent: string; href?: string; live?: boolean; warn?: boolean }) {
+/** Um segmento da faixa de indicadores (rótulo quebra linha em vez de cortar). */
+function Stat({ label, value, href, live, warn }: { label: string; value: string; href?: string; live?: boolean; warn?: boolean }) {
   const body = (
-    <div className={`card relative overflow-hidden px-3 py-2 ${warn ? "border-amber-400/30" : ""}`}>
-      <div className={`absolute inset-x-0 top-0 h-px bg-gradient-to-r ${accent} to-transparent`} />
-      <div className="label flex items-start gap-1.5 text-[10px] leading-tight tracking-[0.08em]">
-        <span>{label}</span>
-        {live && <span className="mt-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />}
-      </div>
-      <div className="mt-0.5 font-display text-lg font-bold leading-tight text-white">{value}</div>
+    <div className={`flex h-full min-w-[120px] flex-1 items-center justify-between gap-3 px-3 py-1.5 ${warn ? "bg-amber-400/[0.06]" : ""}`}>
+      <span className="label flex items-center gap-1.5 text-[10px] leading-tight tracking-[0.06em]">
+        {label}
+        {live && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />}
+      </span>
+      <span className={`whitespace-nowrap font-display text-base font-bold ${warn ? "text-amber-300" : "text-white"}`}>{value}</span>
     </div>
   );
   return href ? (
-    <Link href={href} className="block transition hover:opacity-90">
+    <Link href={href} className="flex min-w-[120px] flex-1 transition hover:bg-white/[0.03]">
       {body}
     </Link>
   ) : (
@@ -233,7 +249,7 @@ function PhaseClock({ minutes, forced }: { minutes: number; forced: boolean }) {
   const phase = phaseAt(minutes);
   return (
     <span
-      className="flex items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-navy-900/80 px-3 py-1 text-xs text-slate-200"
+      className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-navy-950/80 px-2 py-0.5 text-[11px] text-slate-200"
       title={forced ? "Hora simulada pelo parâmetro ?hora= da URL" : "Hora local do seu computador"}
     >
       <PhaseIcon phase={phase} />

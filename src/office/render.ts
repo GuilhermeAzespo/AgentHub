@@ -394,6 +394,15 @@ export class OfficeRenderer {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, SCENE_W, SCENE_H);
     ctx.drawImage(this.city, 0, 0);
+    // Cidade ao fundo: de dia ganha a cor do céu (perspectiva atmosférica).
+    // Neste ponto só a cidade está no mundo, então o source-atop pinta só ela.
+    const haze = 0.55 * (1 - Math.min(1, L.windows));
+    if (haze > 0.01) {
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.fillStyle = withAlpha(mix(L.skyMid, L.skyHorizon, 0.5), haze);
+      ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+      ctx.globalCompositeOperation = "source-over";
+    }
     if (L.windows > 0.01) {
       ctx.globalAlpha = Math.min(1, L.windows);
       ctx.drawImage(this.cityWindows, 0, 0);
@@ -418,7 +427,7 @@ export class OfficeRenderer {
     }
     items.sort((a, b) => a.depth - b.depth).forEach((i) => i.draw());
 
-    // Luz ambiente da hora: pinta só os pixels do mundo (source-atop), não o céu.
+    // Ajuste de cor global, sempre sutil (≤ MAX_GRADE): só "temperatura", sem lavar.
     if (L.tintA > 0.005) {
       ctx.globalCompositeOperation = "source-atop";
       ctx.fillStyle = withAlpha(L.tint, L.tintA);
@@ -728,11 +737,25 @@ export class OfficeRenderer {
     if (L.daylight > 0.02 && L.sun != null) {
       const long = 1 - L.sunAltitude;
       const dir = L.sun < 0.5 ? -1 : 1;
-      const bx = dir < 0 ? x1 - 2.4 - long * 1.2 : x0 + 0.6;
-      ctx.globalAlpha = L.daylight * 0.22;
-      floorQuad(ctx, bx, y0 + 2.2, bx + 1.6 + long * 1.2, y1 - 0.4, 0, L.daylightColor);
-      ctx.globalAlpha = L.daylight * 0.35;
-      const len = 0.5 + long * 2.2;
+      const d = L.daylight;
+      // Quinas das paredes iluminadas pelo sol (devolvem o volume da sala).
+      line(ctx, iso(x0, y0, WALL_H), iso(x0, y1, WALL_H), withAlpha(L.daylightColor, d * 0.75));
+      line(ctx, iso(x0, y0, WALL_H), iso(x1, y0, WALL_H), withAlpha(L.daylightColor, d * 0.45));
+      // Feixe de sol no piso: luz SOMADA (lighter), que clareia sem apagar a cor
+      // do piso; núcleo + borda mais forte, deslocado conforme a hora.
+      const bx = dir < 0 ? x1 - 2.6 - long * 1.2 : x0 + 0.6;
+      const bw = 1.6 + long * 1.2;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = d * 0.16;
+      floorQuad(ctx, bx, y0 + 2.2, bx + bw, y1 - 0.4, 0, L.daylightColor);
+      ctx.globalAlpha = d * 0.22;
+      floorQuad(ctx, bx, y0 + 2.2, bx + 0.25, y1 - 0.4, 0, L.daylightColor);
+      ctx.globalCompositeOperation = "source-over";
+      // Sombras: mesa e personagem (curtas de manhã, longas à tarde).
+      const len = 0.5 + long * 2.4;
+      ctx.globalAlpha = d * 0.4;
+      floorQuad(ctx, Math.max(x0 + 0.1, x0 + 1 - dir * len * 0.4), y0 + 1.3, Math.min(x1 - 0.1, x1 - 1 - dir * len * 0.4), y0 + 1.6 + long * 0.5, 0, "#020617");
+      ctx.globalAlpha = d * 0.55;
       floorQuad(ctx, Math.min(seatW.x, seatW.x - dir * len), seatW.y - 0.15, Math.max(seatW.x, seatW.x - dir * len), seatW.y + 0.35, 0, "#020617");
       ctx.globalAlpha = 1;
     }

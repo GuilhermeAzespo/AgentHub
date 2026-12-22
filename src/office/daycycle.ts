@@ -24,6 +24,9 @@ export const PHASE_BOUNDS = {
   nightStart: 19 * 60, // 19:00
 };
 
+/** Teto do ajuste de cor global (ver DayLight.tint). */
+export const MAX_GRADE = 0.06;
+
 /** Nascer e pôr do sol / da lua (minutos). A lua "atravessa" a meia-noite. */
 export const SUN = { rise: 5 * 60 + 40, set: 18 * 60 + 50 };
 export const MOON = { rise: 18 * 60 + 20, set: 6 * 60 + 40 };
@@ -44,7 +47,11 @@ interface Key {
   skyTop: string;
   skyMid: string;
   skyHorizon: string;
-  /** cor e força da luz ambiente aplicada sobre a cena (0 = visual noturno original) */
+  /**
+   * Ajuste de cor global sobre a cena, SEMPRE sutil (≤ MAX_GRADE): o dia é
+   * feito por céu, cidade, quinas iluminadas, feixes de sol e sombras — nunca
+   * por uma névoa clara sobre todos os pixels (isso lavava as cores).
+   */
   tint: string;
   tintA: number;
   stars: number;
@@ -82,7 +89,7 @@ const KEYS: Key[] = [
     skyMid: "#8a5a9e",
     skyHorizon: "#f5a38b",
     tint: "#f6b8a0",
-    tintA: 0.16,
+    tintA: 0.04,
     stars: 0.2,
     windows: 0.55,
     lamps: 0.6,
@@ -98,7 +105,7 @@ const KEYS: Key[] = [
     skyMid: "#6aaee0",
     skyHorizon: "#b5e0f7",
     tint: "#bcd6f2",
-    tintA: 0.4,
+    tintA: 0.05,
     stars: 0,
     windows: 0,
     lamps: 0,
@@ -113,7 +120,7 @@ const KEYS: Key[] = [
     skyMid: "#62afe8",
     skyHorizon: "#a9dbf6",
     tint: "#c8e0f8",
-    tintA: 0.44,
+    tintA: 0.06,
     stars: 0,
     windows: 0,
     lamps: 0,
@@ -129,7 +136,7 @@ const KEYS: Key[] = [
     skyMid: "#86b4d8",
     skyHorizon: "#f2d49b",
     tint: "#f4d29a",
-    tintA: 0.38,
+    tintA: 0.06,
     stars: 0,
     windows: 0,
     lamps: 0,
@@ -144,7 +151,7 @@ const KEYS: Key[] = [
     skyMid: "#c58a8a",
     skyHorizon: "#f6a35b",
     tint: "#f0a868",
-    tintA: 0.28,
+    tintA: 0.05,
     stars: 0,
     windows: 0.1,
     lamps: 0.08,
@@ -160,7 +167,7 @@ const KEYS: Key[] = [
     skyMid: "#d4568c",
     skyHorizon: "#fb8c3c",
     tint: "#c86a8a",
-    tintA: 0.12,
+    tintA: 0.03,
     stars: 0.15,
     windows: 0.6,
     lamps: 0.7,

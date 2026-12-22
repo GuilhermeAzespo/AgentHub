@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { OfficeSnapshot } from "@/lib/office-data";
 import { lightAt } from "@/office/daycycle";
 import { assignRooms, SCENE_H, SCENE_W, unproject, insideRect } from "@/office/geometry";
-import { labelSizes, layoutLabels, type Rect } from "@/office/labels";
+import { bubbleSize, layoutLabels, plaqueSize, showsBubble, type Rect } from "@/office/labels";
 import { OfficeRenderer, type SceneAgent } from "@/office/render";
 import { appearanceFor } from "@/office/sprites";
 import { subscribeTicker, usePrefersReducedMotion } from "./ticker";
@@ -115,12 +115,15 @@ export function OfficeScene({
   const labels = layoutLabels(
     layout.rooms.map((room) => {
       const v = snapshot.visuals[room.agentId];
-      return { room, ...labelSizes(scale, v?.progress != null, v?.visual === "awaiting_approval") };
+      const name = byId.get(room.agentId)?.name ?? "";
+      return {
+        room,
+        plaque: plaqueSize(scale, name),
+        bubble: showsBubble(v?.visual) ? bubbleSize(scale, v?.progress != null, v?.visual === "awaiting_approval") : null,
+      };
     }),
     scale,
   );
-  // De dia a cena fica clara: etiquetas mais opacas para manter o contraste.
-  const bright = light.tintA > 0.12;
 
   const onCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -157,7 +160,6 @@ export function OfficeScene({
           <RoomOverlay
             key={room.agentId}
             small={scale < 3}
-            bright={bright}
             bubbleRect={pos.bubble}
             plaqueRect={pos.plaque}
             agent={a}
@@ -173,7 +175,6 @@ export function OfficeScene({
 
 function RoomOverlay({
   small,
-  bright,
   bubbleRect,
   plaqueRect,
   agent,
@@ -182,8 +183,7 @@ function RoomOverlay({
   onSelect,
 }: {
   small: boolean;
-  bright: boolean;
-  bubbleRect: Rect;
+  bubbleRect: Rect | null;
   plaqueRect: Rect;
   agent: OfficeSnapshot["agents"][number];
   visual: OfficeSnapshot["visuals"][string];
@@ -192,47 +192,70 @@ function RoomOverlay({
 }) {
   const tone = VISUAL_TONE[v.visual];
   const label = `${agent.name}, ${agent.role}. ${VISUAL_LABEL[v.visual]}${v.taskTitle ? `: ${v.taskTitle}` : ""}.`;
-  const bg = bright ? "bg-navy-950/95 shadow-xl shadow-black/40" : "bg-navy-950/85 shadow-lg";
+  // Em 2× só o ponto de status; o nome aparece ao passar o mouse, focar ou selecionar.
+  const dotOnly = small;
 
   return (
     <>
-      {/* Balão: a base fica presa ao fim do retângulo reservado (cresce para cima). */}
-      <div
-        className={`pointer-events-none absolute rounded-lg border px-2 py-1 backdrop-blur-sm ${bg} ${tone.bubble}`}
-        style={{ left: bubbleRect.x, top: bubbleRect.y + bubbleRect.h, width: bubbleRect.w, transform: "translateY(-100%)" }}
-        title={v.bubble}
-      >
-        <div className={`truncate leading-snug ${small ? "text-[10px]" : "text-[11.5px]"} ${tone.text}`}>{v.bubble}</div>
-        {v.progress !== null && (
-          <div className="mt-1 h-1 overflow-hidden rounded-full bg-white/10" role="presentation">
-            <div className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} style={{ width: `${Math.round(v.progress * 100)}%` }} />
+      {bubbleRect && (
+        // Balão de 1 linha, só quando há trabalho, alerta ou conclusão recente.
+        <div
+          className={`pointer-events-none absolute rounded-md border bg-navy-950/90 px-2 py-1 shadow-lg shadow-black/30 ${tone.bubble}`}
+          style={{ left: bubbleRect.x, top: bubbleRect.y, width: bubbleRect.w, height: bubbleRect.h }}
+          title={v.bubble}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className={`min-w-0 flex-1 truncate leading-tight ${small ? "text-[10px]" : "text-[11px]"} ${tone.text}`}>{v.visual === "working" || v.visual === "reviewing" ? (v.taskTitle ?? v.bubble) : v.bubble}</span>
+            {v.visual === "awaiting_approval" && (
+              <Link
+                href="/aprovacoes"
+                className="pointer-events-auto shrink-0 rounded bg-amber-400/15 px-1 text-[10px] font-bold leading-4 text-amber-300 hover:bg-amber-400/25"
+                aria-label={`Decidir a aprovação pendente de ${agent.name}`}
+              >
+                {small ? "⚠" : "⚠ decidir"}
+              </Link>
+            )}
           </div>
-        )}
-        {v.visual === "awaiting_approval" && (
-          <Link
-            href="/aprovacoes"
-            className="pointer-events-auto mt-1 inline-flex items-center gap-1 rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-400/25"
-          >
-            ⚠ decidir agora
-          </Link>
-        )}
+          {v.progress !== null && (
+            <div className="mt-1 h-[3px] overflow-hidden rounded-full bg-white/10" role="presentation">
+              <div className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} style={{ width: `${Math.round(v.progress * 100)}%` }} />
+            </div>
+          )}
+        </div>
+      )}
+      <div className="group absolute" style={{ left: plaqueRect.x, top: plaqueRect.y, width: plaqueRect.w, height: plaqueRect.h }}>
+        <button
+          type="button"
+          onClick={(e) => onSelect(e.currentTarget)}
+          aria-label={`Abrir detalhes: ${label}`}
+          aria-pressed={selected}
+          className={`flex h-full w-full items-center justify-center gap-1.5 rounded-full border bg-navy-950/85 px-2 shadow-md shadow-black/30 transition hover:border-cyan-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+            selected ? "border-cyan-400 shadow-glow" : "border-white/10"
+          } ${dotOnly ? "px-0" : ""}`}
+        >
+          <span className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} aria-hidden />
+          {!dotOnly && <span className="truncate font-display text-[12px] font-bold leading-none text-white">{agent.name}</span>}
+        </button>
+        {/* Dica ao passar o mouse / focar (ou nome fixo quando selecionado em 2×). */}
+        <div
+          role="tooltip"
+          className={`pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 w-max max-w-[220px] -translate-x-1/2 rounded-lg border border-white/10 bg-navy-950/95 px-2.5 py-1.5 text-left shadow-xl shadow-black/40 ${
+            dotOnly && selected ? "block" : "hidden group-hover:block group-focus-within:block"
+          }`}
+        >
+          <div className="font-display text-[12px] font-bold text-white">{agent.name}</div>
+          <div className="text-[10px] text-slate-400">{agent.role}</div>
+          <div className={`mt-1 text-[10.5px] ${tone.text}`}>
+            {VISUAL_LABEL[v.visual]}
+            {v.taskTitle ? `: ${v.taskTitle}` : ""}
+          </div>
+          {v.progress !== null && (
+            <div className="mt-1 h-1 w-36 overflow-hidden rounded-full bg-white/10" role="presentation">
+              <div className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} style={{ width: `${Math.round(v.progress * 100)}%` }} />
+            </div>
+          )}
+        </div>
       </div>
-      <button
-        type="button"
-        onClick={(e) => onSelect(e.currentTarget)}
-        aria-label={`Abrir detalhes: ${label}`}
-        aria-pressed={selected}
-        className={`absolute flex items-center gap-1.5 overflow-hidden rounded-md border px-2 text-left transition hover:border-cyan-400/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-          bright ? "bg-navy-950/95 shadow-lg shadow-black/40" : "bg-navy-950/90 shadow-md"
-        } ${selected ? "border-cyan-400 shadow-glow" : "border-white/15"}`}
-        style={{ left: plaqueRect.x, top: plaqueRect.y, width: plaqueRect.w, height: plaqueRect.h }}
-      >
-        <span className={`h-2 w-2 shrink-0 rounded-full ${tone.dot}`} aria-hidden />
-        <span className="min-w-0 leading-none">
-          <span className={`block truncate font-display font-bold text-white ${small ? "text-[11px]" : "text-[13px]"}`}>{agent.name}</span>
-          {!small && <span className="mt-0.5 block truncate text-[9.5px] text-slate-400">{agent.role}</span>}
-        </span>
-      </button>
     </>
   );
 }

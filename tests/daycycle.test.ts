@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatHHMM, lightAt, mixHex, parseHora, phaseAt } from "@/office/daycycle";
+import { formatHHMM, lightAt, MAX_GRADE, mixHex, parseHora, phaseAt } from "@/office/daycycle";
 import { assignRooms } from "@/office/geometry";
-import { labelSizes, layoutLabels, overlapArea, spriteRect } from "@/office/labels";
+import { bubbleSize, deskRects, layoutLabels, overlapArea, plaqueSize, showsBubble, spriteRect } from "@/office/labels";
 import seed from "../prisma/seed-data.json";
 
 const hm = (h: number, m = 0) => h * 60 + m;
@@ -83,21 +83,60 @@ describe("ciclo do dia: fases", () => {
   });
 });
 
+describe("iluminação sem névoa", () => {
+  it(`o ajuste de cor global nunca passa de ${MAX_GRADE * 100}% (o dia não lava a cena)`, () => {
+    for (let m = 0; m < 1440; m += 5) expect(lightAt(m).tintA).toBeLessThanOrEqual(MAX_GRADE + 1e-9);
+  });
+});
+
+describe("balões só quando há algo relevante", () => {
+  it("ocioso/aguardando não mostra balão; trabalho, alerta e conclusão mostram", () => {
+    for (const v of ["idle", "queued", "waiting_review", "offline"] as const) expect(showsBubble(v)).toBe(false);
+    for (const v of ["working", "reviewing", "awaiting_approval", "error", "done"] as const) expect(showsBubble(v)).toBe(true);
+  });
+});
+
 describe("etiquetas sem sobreposição", () => {
-  const agents = seed.agents.map((a) => ({ id: a.slug, isOrchestrator: a.isOrchestrator, departmentSlug: a.department }));
+  const agents = seed.agents.map((a) => ({ id: a.slug, name: a.name, isOrchestrator: a.isOrchestrator, departmentSlug: a.department }));
   const { rooms } = assignRooms(agents);
+  const nameOf = (id: string) => agents.find((a) => a.id === id)!.name;
+
+  const check = (scale: number, withBubble: (id: string) => { progress: boolean; link: boolean } | null) => {
+    const placed = layoutLabels(
+      rooms.map((room) => {
+        const b = withBubble(room.agentId);
+        return { room, plaque: plaqueSize(scale, nameOf(room.agentId)), bubble: b ? bubbleSize(scale, b.progress, b.link) : null };
+      }),
+      scale,
+    );
+    const rects = [...placed.values()].flatMap((p) => (p.bubble ? [p.bubble, p.plaque] : [p.plaque]));
+    const obstacles = rooms.flatMap((r) => [spriteRect(r, scale), ...deskRects(r, scale)]);
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) expect(overlapArea(rects[i], rects[j]), `etiquetas ${i} x ${j}`).toBe(0);
+      for (const o of obstacles) expect(overlapArea(rects[i], o), `etiqueta ${i} x personagem/mesa`).toBe(0);
+    }
+    return placed;
+  };
 
   for (const scale of [2, 3, 4]) {
-    it(`escala ${scale}: balões e plaquinhas não se cobrem nem cobrem personagens (pior caso)`, () => {
-      // Pior caso: todos com barra de progresso e link "decidir agora".
-      const sizes = labelSizes(scale, true, true);
-      const placed = layoutLabels(rooms.map((room) => ({ room, ...sizes })), scale);
-      const rects = [...placed.values()].flatMap((p) => [p.bubble, p.plaque]);
-      const sprites = rooms.map((r) => spriteRect(r, scale));
-      for (let i = 0; i < rects.length; i++) {
-        for (let j = i + 1; j < rects.length; j++) expect(overlapArea(rects[i], rects[j]), `etiquetas ${i} x ${j}`).toBe(0);
-        for (const s of sprites) expect(overlapArea(rects[i], s), `etiqueta ${i} x personagem`).toBe(0);
-      }
+    it(`escala ${scale}: equipe ociosa só tem as pílulas de nome`, () => {
+      const placed = check(scale, () => null);
+      expect([...placed.values()].every((p) => p.bubble === null)).toBe(true);
+    });
+    it(`escala ${scale}: missão ativa (trabalhando, revisando, aprovação, concluídos) sem sobreposição`, () => {
+      const state: Record<string, { progress: boolean; link: boolean } | null> = {
+        atlas: { progress: true, link: false },
+        kai: { progress: true, link: false },
+        vera: { progress: true, link: false },
+        otto: { progress: true, link: true },
+        leo: { progress: true, link: false },
+        mia: { progress: true, link: false },
+        sofia: null,
+      };
+      check(scale, (id) => state[id] ?? null);
+    });
+    it(`escala ${scale}: pior caso — todos com balão, barra e link`, () => {
+      check(scale, () => ({ progress: true, link: true }));
     });
   }
 });
