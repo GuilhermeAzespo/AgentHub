@@ -2,10 +2,8 @@
 # Entrypoint do container: aplica migrations, roda o seed (opcional) e sobe o Next.js.
 set -e
 
-if [ -z "$DATABASE_URL" ]; then
-  echo "[entrypoint] ERRO: DATABASE_URL não está definida." >&2
-  exit 1
-fi
+# Valida o formato da DATABASE_URL e explica o erro no log (sem expor a senha).
+node ./scripts/check-database-url.mjs
 
 echo "[entrypoint] Aplicando migrations (prisma migrate deploy)..."
 node /opt/prisma-cli/node_modules/prisma/build/index.js migrate deploy --schema=./prisma/schema.prisma

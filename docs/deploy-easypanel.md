@@ -105,6 +105,7 @@ Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino 
 | Sintoma | Causa provável |
 |---|---|
 | Container reinicia em loop com `DATABASE_URL não está definida` | variável ausente no serviço `app` |
+| `P1013: invalid port number` ou `[db-url] ERRO` no log | `DATABASE_URL` malformada. O log `[db-url]` diz o motivo: senha com `/ # ? @ :` (troque por uma senha alfanumérica ou codifique: `/`→`%2F`, `#`→`%23`, `?`→`%3F`, `@`→`%40`, `:`→`%3A`), aspas no valor, textos de exemplo (`USUARIO`, `SENHA`) ou dois `?` nos parâmetros |
 | `P1001: Can't reach database server` | host errado (use o host interno) ou Postgres ainda subindo; redeploy |
 | Telas vazias / organograma sem agentes | seed não rodou: `RUN_SEED=true` + deploy, ou `node prisma/seed.mjs` no console |
 | 502 no domínio | porta do domínio diferente de `3000` |
