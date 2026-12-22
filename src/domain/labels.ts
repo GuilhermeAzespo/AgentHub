@@ -74,6 +74,7 @@ export const approvalKindLabel: Record<ApprovalKind, string> = {
   BLOCKED: "Missão travada",
   MERGE: "Entrega de código",
   SECURITY_FIX: "Correção de segurança",
+  PROVIDER: "Provedor de IA",
 };
 
 export const approvalStatusLabel: Record<ApprovalStatus, string> = {

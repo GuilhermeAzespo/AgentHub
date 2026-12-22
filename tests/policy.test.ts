@@ -3,7 +3,7 @@ import { approvalRequiredForTool, canUseTool } from "@/orchestrator/policy";
 import { checkMissionGuards, TimeoutError, withTimeout } from "@/orchestrator/guards";
 import { validatePlan } from "@/orchestrator/prompts";
 import { buildMockPlan } from "@/providers/mock";
-import type { MissionRecord } from "@/domain/types";
+import { DEFAULT_MISSION_CEILINGS, type MissionRecord } from "@/domain/types";
 import seed from "../prisma/seed-data.json";
 
 const agent = (slug: string) => seed.agents.find((a) => a.slug === slug)!;
@@ -69,9 +69,25 @@ describe("guards", () => {
     result: null,
     startedAt: null,
     completedAt: null,
+    ...DEFAULT_MISSION_CEILINGS,
+    calls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    modelMs: 0,
+    sensitive: false,
+    allowDataUse: false,
+    waitReason: null,
+    resumeAt: null,
   };
 
   it("sem violação dentro dos limites", () => expect(checkMissionGuards(base)).toBeNull());
+
+  it("tetos de uso: chamadas, tokens de entrada/saída e tempo de modelo", () => {
+    expect(checkMissionGuards({ ...base, calls: base.maxCalls })).toMatchObject({ kind: "USAGE", limit: "calls" });
+    expect(checkMissionGuards({ ...base, inputTokens: base.maxInputTokens })).toMatchObject({ kind: "USAGE", limit: "inputTokens" });
+    expect(checkMissionGuards({ ...base, outputTokens: base.maxOutputTokens })).toMatchObject({ kind: "USAGE", limit: "outputTokens" });
+    expect(checkMissionGuards({ ...base, modelMs: base.maxMinutes * 60_000 })).toMatchObject({ kind: "USAGE", limit: "minutes" });
+  });
   it("limite de iterações", () => expect(checkMissionGuards({ ...base, iterations: 5 })?.kind).toBe("ITERATION_LIMIT"));
   it("limite de custo", () => expect(checkMissionGuards({ ...base, totalCostUsd: 1 })?.kind).toBe("BUDGET"));
   it("limite de tokens", () => expect(checkMissionGuards({ ...base, totalTokens: 1000 })?.kind).toBe("BUDGET"));

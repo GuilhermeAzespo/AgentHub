@@ -45,10 +45,18 @@ DATABASE_URL=postgres://USUARIO:SENHA@agenthub_db:5432/NOME_DO_BANCO?schema=publ
 PORT=3000
 HOSTNAME=0.0.0.0
 NEXT_PUBLIC_APP_URL=https://agenthub.seudominio.com
-LLM_PROVIDER=mock
 MOCK_LATENCY_MS=600
-ANTHROPIC_API_KEY=
-OPENAI_API_KEY=
+# IA: vazio = automático (gratuito se houver chave; senão simulação)
+LLM_PROFILE=free
+# Chaves gratuitas: opcional aqui, o recomendado é colar na tela Provedores de IA
+GEMINI_API_KEY=
+GROQ_API_KEY=
+OPENROUTER_API_KEY=
+# 32+ caracteres aleatórios; cifra as chaves salvas na tela
+SETTINGS_ENCRYPTION_KEY=
+# Pago: desligado
+ALLOW_PAID_MODELS=false
+PAID_BUDGET_USD_PER_MISSION=0
 RUN_SEED=true
 ADMIN_EMAIL=voce@suaempresa.com
 ADMIN_PASSWORD=uma-senha-forte-com-10+caracteres
@@ -66,7 +74,9 @@ WORKSPACE_EXEC_ENABLED=false
 - `WORKSPACE_EXEC_ENABLED`: deixe `false` (padrão). Ver [Execução de testes e build](#execução-de-testes-e-build).
 - `RUN_SEED=true` **apenas no primeiro deploy** (ver passo 7).
 - `ADMIN_EMAIL`/`ADMIN_PASSWORD` criam o primeiro usuário (só se o e-mail ainda não existir; a senha nunca é sobrescrita). Senha com no mínimo 10 caracteres, letras e números. **Depois do primeiro login, apague `ADMIN_PASSWORD`** do Environment.
-- Chaves de API e senhas só entram aqui, nunca no repositório.
+- Chaves de API e senhas só entram aqui (ou na tela Provedores de IA), nunca no repositório.
+- **Modelos gratuitos**: depois do deploy, entre como administrador, abra **Provedores de IA** e cole as chaves do Gemini ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)), do Groq ([console.groq.com/keys](https://console.groq.com/keys)) e/ou do OpenRouter ([openrouter.ai/keys](https://openrouter.ai/keys)). Elas ficam cifradas no banco; a chave de cifragem é `SETTINGS_ENCRYPTION_KEY` ou, sem ela, um arquivo gerado em `/data/workspaces/.keys` (por isso o volume é importante). Se trocar `SETTINGS_ENCRYPTION_KEY`, cole as chaves de novo. Detalhes, tetos e roteamento no [README](../README.md#modelos-gratuitos-gemini-groq-e-openrouter).
+- `LLM_PROVIDER` (versões anteriores) não é mais usado: pode remover. Para forçar a simulação, use `LLM_PROFILE=mock`.
 
 ### 5. Porta e domínio
 Aba **Domains**:
@@ -202,7 +212,12 @@ Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino 
 | `P1001: Can't reach database server` | host errado (use o host interno) ou Postgres ainda subindo; redeploy |
 | Telas vazias / organograma sem agentes | seed não rodou: `RUN_SEED=true` + deploy, ou `node prisma/seed.mjs` no console |
 | 502 no domínio | porta do domínio diferente de `3000` |
-| Faixa vermelha "Provedor de IA mal configurado" | `LLM_PROVIDER` real sem a chave correspondente |
+| Faixa amarela "Nenhuma chave gratuita configurada" | nenhuma chave em Provedores de IA nem no ambiente: o AgentHub fica em simulação |
+| Missão "aguardando cota gratuita" | todos os provedores gratuitos do agente responderam 429; ela retoma sozinha no horário mostrado. Para acelerar, configure outro provedor |
+| Aprovação "Provedor de IA recusou a chave" | chave inválida/revogada ou modelo inexistente (401/403/404): corrija em Provedores de IA e aprove |
+| ✗ ao lado de um modelo em Provedores de IA | o provedor não oferece mais esse nome de modelo (conferido ao iniciar e ao salvar a chave): troque em Modelos por provedor |
+| Log `[ia] perfil mock; ... nenhum` ao iniciar | nenhuma chave gratuita (normal antes de colar as chaves) |
+| Chaves salvas "sumiram" depois de um deploy | `SETTINGS_ENCRYPTION_KEY` mudou ou o volume `/data/workspaces` não é persistente: cole as chaves de novo |
 | Não consigo entrar / log `[seed] ATENÇÃO: nenhum usuário cadastrado` | admin não foi criado: defina `ADMIN_EMAIL` e `ADMIN_PASSWORD` e rode o seed (veja "Atualizando uma instalação da v0.1") |
 | Log `[seed] admin: ADMIN_PASSWORD fraca` | senha com menos de 10 caracteres ou sem letras e números |
 | "Muitas tentativas de login" | 5 senhas erradas em 15 min (por e-mail ou por IP); espere o tempo indicado |

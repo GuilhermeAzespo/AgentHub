@@ -23,7 +23,7 @@ export type TaskStatus =
   | "FAILED"
   | "CANCELLED";
 export type MessageKind = "PLAN" | "DELEGATION" | "PROGRESS" | "RESULT" | "REVIEW" | "SYSTEM" | "FINAL";
-export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX";
+export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER";
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type RunKind = "PLAN" | "EXECUTE" | "REVIEW" | "CONSOLIDATE";
 export type RunStatus = "SUCCESS" | "FAILED" | "TIMEOUT";
@@ -75,7 +75,31 @@ export interface MissionRecord {
   result: string | null;
   startedAt: Date | null;
   completedAt: Date | null;
+  /** Tetos de uso dos modelos (pausam a missão e pedem decisão). */
+  maxCalls: number;
+  maxCallsPerAgent: number;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  maxMinutes: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  modelMs: number;
+  /** Missão sensível: não vai para provedor gratuito que usa o conteúdo. */
+  sensitive: boolean;
+  allowDataUse: boolean;
+  waitReason: string | null;
+  resumeAt: Date | null;
 }
+
+/** Valores iniciais (conservadores) dos tetos por missão. */
+export const DEFAULT_MISSION_CEILINGS = {
+  maxCalls: 60,
+  maxCallsPerAgent: 25,
+  maxInputTokens: 400_000,
+  maxOutputTokens: 100_000,
+  maxMinutes: 45,
+};
 
 export interface TaskRecord {
   id: string;
@@ -122,6 +146,8 @@ export interface NewMissionInput {
   costLimitUsd?: number;
   tokenLimit?: number;
   maxIterations?: number;
+  sensitive?: boolean;
+  ceilings?: Partial<typeof DEFAULT_MISSION_CEILINGS>;
 }
 
 /** Tarefa como sai do planejador, antes de ser persistida. */

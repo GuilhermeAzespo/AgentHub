@@ -13,6 +13,7 @@ import type {
   NewTaskRecord,
   Store,
   TaskPatch,
+  UsageDelta,
 } from "./store";
 
 const taskInclude = { dependsOn: { select: { dependsOnId: true } } } satisfies Prisma.TaskInclude;
@@ -98,11 +99,21 @@ export class PrismaStore implements Store {
   async updateMission(id: string, patch: MissionPatch) {
     return toMission(await this.db.mission.update({ where: { id }, data: patch }));
   }
-  async addMissionUsage(id: string, tokens: number, costUsd: number) {
+  async addMissionUsage(id: string, u: UsageDelta) {
     await this.db.mission.update({
       where: { id },
-      data: { totalTokens: { increment: tokens }, totalCostUsd: { increment: costUsd } },
+      data: {
+        totalTokens: { increment: u.inputTokens + u.outputTokens },
+        totalCostUsd: { increment: u.costUsd },
+        inputTokens: { increment: u.inputTokens },
+        outputTokens: { increment: u.outputTokens },
+        calls: { increment: u.calls },
+        modelMs: { increment: u.modelMs },
+      },
     });
+  }
+  async countAgentRuns(missionId: string, agentId: string) {
+    return this.db.run.count({ where: { missionId, agentId } });
   }
 
   async createTasks(missionId: string, tasks: NewTaskRecord[]) {

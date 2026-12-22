@@ -2,13 +2,16 @@ import Link from "next/link";
 import { getTeam } from "@/lib/queries";
 import { Avatar, Badge, Empty, PageHeader, StatusDot } from "@/components/ui";
 import { taskStatusLabel } from "@/domain/labels";
+import { providerInfo } from "@/lib/runtime";
+import { ensureLlmSettings } from "@/lib/llm-server";
+import { routeLabel } from "@/lib/office-data";
 
 export const dynamic = "force-dynamic";
 
 type Dept = Awaited<ReturnType<typeof getTeam>>[number];
 type AgentRow = Dept["agents"][number];
 
-function AgentCard({ agent, deptColor, highlight = false }: { agent: AgentRow; deptColor: string; highlight?: boolean }) {
+function AgentCard({ agent, deptColor, highlight = false, model }: { agent: AgentRow; deptColor: string; highlight?: boolean; model: string }) {
   const current = agent.assignedTasks[0];
   return (
     <div className={`card card-pad relative flex flex-col gap-4 ${highlight ? "shadow-glow ring-1 ring-cyan-400/30" : ""}`}>
@@ -25,6 +28,9 @@ function AgentCard({ agent, deptColor, highlight = false }: { agent: AgentRow; d
         </div>
       </div>
       <p className="text-sm text-slate-400">{agent.description}</p>
+      <Link href="/configuracoes/ia" className="text-xs text-slate-400 hover:text-white" title="Trocar em Provedores de IA">
+        <span className="text-slate-500">Modelo:</span> {model}
+      </Link>
       <div className="flex flex-wrap gap-1.5">
         {agent.permissions.map((p) => (
           <Badge key={p.toolId} tone={p.tool.sensitive ? "border-amber-400/40 text-amber-300" : "border-white/10 text-slate-400"}>
@@ -47,7 +53,9 @@ function AgentCard({ agent, deptColor, highlight = false }: { agent: AgentRow; d
 }
 
 export default async function TeamPage() {
-  const depts = await getTeam();
+  const [depts] = await Promise.all([getTeam(), ensureLlmSettings()]);
+  const mock = providerInfo().isMock;
+  const modelOf = (a: AgentRow) => (mock ? `${a.model} (simulado)` : routeLabel(a.slug));
   const all = depts.flatMap((d) => d.agents.map((a) => ({ a, color: d.color })));
   const ceo = all.find((x) => x.a.isOrchestrator);
   const others = depts.filter((d) => d.agents.some((a) => !a.isOrchestrator));
@@ -64,7 +72,7 @@ export default async function TeamPage() {
         <>
           {ceo && (
             <div className="mx-auto max-w-md">
-              <AgentCard agent={ceo.a} deptColor={ceo.color} highlight />
+              <AgentCard agent={ceo.a} deptColor={ceo.color} highlight model={modelOf(ceo.a)} />
             </div>
           )}
           <div className="relative mx-auto my-6 h-8 w-px bg-gradient-to-b from-cyan-400/60 to-violet-400/30" />
@@ -79,7 +87,7 @@ export default async function TeamPage() {
                   {d.agents
                     .filter((a) => !a.isOrchestrator)
                     .map((a) => (
-                      <AgentCard key={a.id} agent={a} deptColor={d.color} />
+                      <AgentCard key={a.id} agent={a} deptColor={d.color} model={modelOf(a)} />
                     ))}
                 </div>
               </section>

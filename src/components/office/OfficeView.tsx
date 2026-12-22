@@ -174,6 +174,14 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
           SIMULAÇÃO
         </span>
       )}
+      {!snap.isMock && snap.providerLabel && (
+        <span
+          className="whitespace-nowrap rounded-full border border-emerald-400/30 bg-navy-950/80 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300"
+          title="Agentes usando modelos reais (perfil de Provedores de IA)"
+        >
+          {snap.providerLabel}
+        </span>
+      )}
     </span>
   );
 

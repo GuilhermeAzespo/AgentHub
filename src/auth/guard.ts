@@ -18,6 +18,14 @@ export async function requireApiUser(): Promise<SessionUser | NextResponse> {
   return user;
 }
 
+/** Rotas que mudam configuração sensível (chaves, perfil de IA): só administrador. */
+export async function requireApiAdmin(): Promise<SessionUser | NextResponse> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Sessão expirada. Entre novamente." }, { status: 401 });
+  if (user.role !== "ADMIN") return NextResponse.json({ error: "Só administradores alteram os provedores de IA." }, { status: 403 });
+  return user;
+}
+
 export function isResponse(v: unknown): v is NextResponse {
   return v instanceof NextResponse;
 }

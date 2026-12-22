@@ -3,6 +3,7 @@ import { isResponse, requireApiUser } from "@/auth/guard";
 import { prisma } from "@/persistence/db";
 import { getCodeDelivery, getOrchestrator, providerInfo, runInBackground } from "@/lib/runtime";
 import { DEMO_COMMANDS } from "@/code/mock-code";
+import { ensureLlmSettings } from "@/lib/llm-server";
 
 export const dynamic = "force-dynamic";
 
@@ -10,8 +11,9 @@ export const dynamic = "force-dynamic";
 export async function POST() {
   const user = await requireApiUser();
   if (isResponse(user)) return user;
+  await ensureLlmSettings();
   if (!providerInfo().isMock) {
-    return NextResponse.json({ error: "A entrega de exemplo só existe no modo simulação (LLM_PROVIDER=mock)." }, { status: 400 });
+    return NextResponse.json({ error: "A entrega de exemplo só existe no modo simulação (perfil Simulação em Provedores de IA, ou LLM_PROFILE=mock)." }, { status: 400 });
   }
   const repo =
     (await prisma.repository.findFirst({ where: { isDemo: true } })) ??

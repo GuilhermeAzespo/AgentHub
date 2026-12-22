@@ -31,7 +31,13 @@ services:
       PORT: "3000"
       HOSTNAME: 0.0.0.0
       NEXT_PUBLIC_APP_URL: http://localhost:3000
-      LLM_PROVIDER: mock
+      # Vazio = automático: gratuito se houver chave (tela Provedores de IA ou .env), senão simulação.
+      LLM_PROFILE: ${LLM_PROFILE:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
+      ALLOW_PAID_MODELS: "false"
       MOCK_LATENCY_MS: "600"
       RUN_SEED: "true"
       # Admin inicial: defina ADMIN_EMAIL e ADMIN_PASSWORD num arquivo .env local

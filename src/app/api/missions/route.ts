@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCodeDelivery, getOrchestrator, providerInfo, runInBackground } from "@/lib/runtime";
 import { prisma } from "@/persistence/db";
+import { ensureLlmSettings } from "@/lib/llm-server";
 import { validBranchName } from "@/code/github";
 import { isResponse, requireApiUser } from "@/auth/guard";
 import { addDays, parseISO, todayISO } from "@/components/form/date-utils";
@@ -23,6 +24,8 @@ const schema = z.object({
   maxIterations: z.number().int().min(1).max(200).default(20),
   autonomy: z.enum(["RESTRICTED", "SUPERVISED"]).default("SUPERVISED"),
   start: z.boolean().default(true),
+  /** dados sensíveis: bloqueia provedores gratuitos que podem usar o conteúdo (Gemini) */
+  sensitive: z.boolean().default(false),
   /** missão de desenvolvimento: repositório e branch base */
   repositoryId: z.string().trim().max(40).nullish(),
   baseBranch: z
@@ -41,6 +44,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join("; ") }, { status: 400 });
   }
   try {
+    await ensureLlmSettings();
     const { start, repositoryId, baseBranch, ...input } = parsed.data;
     const mission = await getOrchestrator().createMission(input);
     if (repositoryId) {

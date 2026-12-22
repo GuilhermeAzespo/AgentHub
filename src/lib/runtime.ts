@@ -1,11 +1,14 @@
-// Composição do orquestrador para o servidor (Prisma + provedor do ambiente).
+// Composição do orquestrador para o servidor (Prisma + provedores de IA).
 // Usar somente em código de servidor (rotas de API e server components).
 import { Orchestrator } from "@/orchestrator/engine";
 import { PrismaStore } from "@/persistence/prisma-store";
 import { prisma } from "@/persistence/db";
-import { createProvider, providerIdFromEnv } from "@/providers";
+import { createProvider, providerStatus, type ProviderStatus } from "@/providers";
+import type { LLMProvider } from "@/providers/types";
+import { currentLlmConfig } from "@/providers/settings";
 import { PrismaCodeDelivery } from "@/code/delivery";
 import { PrismaSecurity } from "@/security/service";
+import { ensureLlmSettings, paidSpentUsd, prismaCallLogger } from "@/lib/llm-server";
 
 export function getCodeDelivery(): PrismaCodeDelivery {
   return new PrismaCodeDelivery(prisma);
@@ -15,12 +18,18 @@ export function getSecurityService(): PrismaSecurity {
   return new PrismaSecurity(prisma, getCodeDelivery());
 }
 
+/** Provedor do perfil atual (mock | free | paid), registrando cada chamada. */
+export function serverProvider(): LLMProvider {
+  return createProvider(process.env, { logger: prismaCallLogger, paidSpentUsd });
+}
+
 export function getOrchestrator(): Orchestrator {
   const code = getCodeDelivery();
+  const cfg = currentLlmConfig();
   return new Orchestrator(
     new PrismaStore(prisma),
-    createProvider(),
-    { taskTimeoutMs: Number(process.env.TASK_TIMEOUT_MS) || 60_000 },
+    serverProvider(),
+    { taskTimeoutMs: Number(process.env.TASK_TIMEOUT_MS) || 60_000, defaultCeilings: cfg.ceilings },
     code,
     new PrismaSecurity(prisma, code),
   );
@@ -33,17 +42,15 @@ export function getOrchestrator(): Orchestrator {
  * "Retomar" — uma fila de jobs persistente está no roadmap.
  */
 export function runInBackground(missionId: string): void {
-  const orch = getOrchestrator();
-  void orch.runMission(missionId).catch((err) => {
-    console.error(`[orquestrador] missão ${missionId} falhou:`, err);
-  });
+  void ensureLlmSettings()
+    .then(() => getOrchestrator().runMission(missionId))
+    .catch((err) => {
+      console.error(`[orquestrador] missão ${missionId} falhou:`, err);
+    });
 }
 
-export function providerInfo(): { id: string; isMock: boolean; error: string | null } {
-  try {
-    const p = createProvider();
-    return { id: p.id, isMock: p.isMock, error: null };
-  } catch (e) {
-    return { id: providerIdFromEnv(), isMock: false, error: (e as Error).message };
-  }
+/** Perfil atual para a interface (selo, avisos). */
+export function providerInfo(): ProviderStatus & { id: string } {
+  const s = providerStatus();
+  return { ...s, id: s.profile };
 }

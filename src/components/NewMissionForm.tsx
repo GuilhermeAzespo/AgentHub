@@ -34,6 +34,7 @@ export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: 
       maxIterations: Number(f.get("maxIterations")),
       autonomy: f.get("autonomy"),
       start: true,
+      sensitive: f.get("sensitive") === "on",
       repositoryId: repoId || null,
       baseBranch: repoId && repo?.kind === "GITHUB" ? baseBranch.trim() || null : null,
     };
@@ -143,7 +144,17 @@ export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: 
           />
         </div>
       </fieldset>
-      {error && <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</div>}
+      <label className="flex items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-sm">
+        <input type="checkbox" name="sensitive" className="mt-1" />
+        <span>
+          <span className="font-medium text-white">Missão sensível</span>
+          <span className="block text-xs text-slate-400">
+            Contém dados confidenciais (clientes, contratos, credenciais, código fechado). Provedores gratuitos que podem usar o conteúdo para
+            melhorar seus modelos (Gemini no plano gratuito) ficam bloqueados; se não houver alternativa, a missão pausa e pede sua decisão.
+          </span>
+        </span>
+      </label>
+      {error &&<div className="rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</div>}
       <div className="flex justify-end">
         <button type="submit" disabled={busy} className="btn-primary">
           {busy ? "Enviando para o Atlas..." : "Entregar missão ao Atlas"}

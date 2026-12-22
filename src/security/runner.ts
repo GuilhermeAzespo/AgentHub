@@ -4,9 +4,9 @@
 // SOMENTE NO SERVIDOR.
 import { prisma } from "@/persistence/db";
 import { PrismaStore } from "@/persistence/prisma-store";
-import { createProvider } from "@/providers";
 import type { LLMProvider } from "@/providers/types";
-import { getCodeDelivery, getSecurityService } from "@/lib/runtime";
+import { getCodeDelivery, getSecurityService, serverProvider } from "@/lib/runtime";
+import { ensureLlmSettings } from "@/lib/llm-server";
 import { agentSystemPrompt } from "@/orchestrator/prompts";
 import { parseRedTeam, parseTriage, redTeamPrompt, triagePrompt, type RedTeamResult, type TriageResult } from "./ai";
 import { PrismaSecurity } from "./service";
@@ -38,7 +38,17 @@ async function ask(provider: LLMProvider, slug: "rex" | "bia", purpose: "red_tea
   const agent = (await new PrismaStore(prisma).listAgents()).find((a) => a.slug === slug);
   const system = agent ? agentSystemPrompt(agent) : `Você é ${slug === "rex" ? "Rex (Red Team)" : "Bia (Blue Team)"} do AgentHub. Responda em português do Brasil.`;
   const model = !agent?.model || agent.model.startsWith("mock") ? provider.defaultModel : agent.model;
-  const res = await provider.complete({ purpose, model, system, prompt, hints, maxTokens: 4000, signal: AbortSignal.timeout(Number(process.env.TASK_TIMEOUT_MS) || 60_000) });
+  const res = await provider.complete({
+    purpose,
+    model: provider.isMock ? model : undefined,
+    system,
+    prompt,
+    hints,
+    maxTokens: 4000,
+    signal: AbortSignal.timeout(Number(process.env.TASK_TIMEOUT_MS) || 60_000),
+    agentSlug: slug,
+    validate: purpose === "red_team" ? (t) => void parseRedTeam(t) : (t) => void parseTriage(t),
+  });
   return res;
 }
 
@@ -48,9 +58,10 @@ async function ask(provider: LLMProvider, slug: "rex" | "bia", purpose: "red_tea
  */
 export async function runSecurityScan(p: { kind: ScanKind; trigger: string; repositoryId?: string | null; missionId?: string | null; scheduleId?: string | null; actor?: string }): Promise<string> {
   const sec = getSecurity();
+  await ensureLlmSettings();
   let provider: LLMProvider | null = null;
   try {
-    provider = createProvider();
+    provider = serverProvider();
   } catch {
     provider = null;
   }
@@ -173,7 +184,7 @@ async function openFixMission(repositoryId: string, scanId: string) {
   const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
   const ids = await agentIds();
   const store = new PrismaStore(prisma);
-  const provider = createProvider();
+  const provider = serverProvider();
   const infra = blocking.every((f) => f.assigneeAgentId && f.assigneeAgentId === ids.otto);
   const owner = (infra ? ids.otto : ids.kai) ?? ids.atlas;
   if (!owner) return;

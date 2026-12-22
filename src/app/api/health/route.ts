@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/persistence/db";
-import { providerIdFromEnv } from "@/providers";
+import { providerStatus } from "@/providers";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
     status: "ok",
     service: "agenthub",
     db,
-    provider: providerIdFromEnv(),
+    provider: providerStatus().profile,
     time: new Date().toISOString(),
   };
   return NextResponse.json(body, { status: strict && db !== "ok" ? 503 : 200 });

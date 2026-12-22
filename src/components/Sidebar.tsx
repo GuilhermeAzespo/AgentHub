@@ -14,7 +14,9 @@ const NAV = [
   { href: "/repositorios", label: "Repositórios", icon: "⌥" },
   { href: "/seguranca", label: "Segurança", icon: "⛨" },
   { href: "/aprovacoes", label: "Aprovações", icon: "✓" },
+  { href: "/performance", label: "Performance", icon: "◔" },
   { href: "/atividade", label: "Atividade", icon: "≡" },
+  { href: "/configuracoes/ia", label: "Provedores de IA", icon: "⚙" },
 ];
 
 type UserInfo = { name: string; email: string };

@@ -22,7 +22,9 @@ import type {
   NewTaskRecord,
   Store,
   TaskPatch,
+  UsageDelta,
 } from "./store";
+import { DEFAULT_MISSION_CEILINGS } from "@/domain/types";
 
 let seq = 0;
 const id = (prefix: string) => `${prefix}_${++seq}`;
@@ -79,7 +81,16 @@ export class MemoryStore implements Store {
   async createMission(input: NewMissionRecord) {
     const m: MissionRecord = {
       id: id("mission"),
+      ...DEFAULT_MISSION_CEILINGS,
+      sensitive: false,
       ...input,
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      modelMs: 0,
+      allowDataUse: false,
+      waitReason: null,
+      resumeAt: null,
       status: "DRAFT",
       iterations: 0,
       totalTokens: 0,
@@ -102,11 +113,18 @@ export class MemoryStore implements Store {
     Object.assign(m, patch);
     return { ...m };
   }
-  async addMissionUsage(mid: string, tokens: number, costUsd: number) {
+  async addMissionUsage(mid: string, u: UsageDelta) {
     const m = this.missions.get(mid);
     if (!m) return;
-    m.totalTokens += tokens;
-    m.totalCostUsd += costUsd;
+    m.totalTokens += u.inputTokens + u.outputTokens;
+    m.totalCostUsd += u.costUsd;
+    m.inputTokens += u.inputTokens;
+    m.outputTokens += u.outputTokens;
+    m.calls += u.calls;
+    m.modelMs += u.modelMs;
+  }
+  async countAgentRuns(missionId: string, agentId: string) {
+    return this.runs.filter((r) => r.missionId === missionId && r.agentId === agentId).length;
   }
 
   async createTasks(missionId: string, input: NewTaskRecord[]) {

@@ -8,6 +8,7 @@ import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/
 import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateOnly, money, timeOnly } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
 import { DeliveryPanel } from "@/components/code/DeliveryPanel";
+import { missionTimeline } from "@/lib/performance";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +34,7 @@ export default async function MissionDetailPage({
   const m = await getMissionDetail(id);
   if (!m) notFound();
   const hasCode = !!m.workspace;
-  const tab = hasCode && sp.aba === "entrega" ? "entrega" : "visao";
+  const tab = hasCode && sp.aba === "entrega" ? "entrega" : sp.aba === "desempenho" ? "desempenho" : "visao";
 
   const running = isMissionRunning(m.id);
   const live = running || LIVE_STATUSES.includes(m.status);
@@ -99,6 +100,13 @@ export default async function MissionDetailPage({
         </Card>
       </div>
 
+      {m.waitReason && m.status === "PAUSED" && (
+        <div className="mt-6 rounded-xl border border-amber-400/30 bg-amber-400/[0.05] px-4 py-3 text-sm text-amber-200">
+          <span className="font-semibold">Aguardando cota gratuita.</span> {m.waitReason}
+          {m.resumeAt && <> · retomada automática prevista às {timeOnly(m.resumeAt)}</>}
+        </div>
+      )}
+
       {pending.length > 0 && (
         <div className="mt-6 grid gap-4 md:grid-cols-2">
           {pending.map((a) => (
@@ -122,11 +130,12 @@ export default async function MissionDetailPage({
         </div>
       )}
 
-      {hasCode && (
+      {(
         <nav className="mt-8 flex gap-2" aria-label="Seções da missão">
           {[
             { key: "visao", label: "Visão geral", href: `/missoes/${m.id}` },
-            { key: "entrega", label: "Entrega de código", href: `/missoes/${m.id}?aba=entrega` },
+            { key: "desempenho", label: "Desempenho", href: `/missoes/${m.id}?aba=desempenho` },
+            ...(hasCode ? [{ key: "entrega", label: "Entrega de código", href: `/missoes/${m.id}?aba=entrega` }] : []),
           ].map((t) => (
             <Link
               key={t.key}
@@ -147,6 +156,8 @@ export default async function MissionDetailPage({
         <div className="mt-4">
           <DeliveryPanel mission={m} part={sp.parte ?? "resumo"} commitId={sp.commit} />
         </div>
+      ) : tab === "desempenho" ? (
+        <PerformanceSection m={m} />
       ) : (
         <>
           <OverviewSections m={m} isMock={isMock} />
@@ -157,6 +168,128 @@ export default async function MissionDetailPage({
 }
 
 type MissionDetail = NonNullable<Awaited<ReturnType<typeof getMissionDetail>>>;
+
+const secs = (ms: number) => `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s`;
+const callTone: Record<string, string> = {
+  SUCCESS: "text-emerald-300",
+  ERROR: "text-rose-300",
+  BLOCKED: "text-rose-300",
+  SKIPPED: "text-slate-500",
+  INVALID: "text-amber-300",
+};
+
+async function PerformanceSection({ m }: { m: MissionDetail }) {
+  const t = await missionTimeline(m.id);
+  const pctOf = (used: number, max: number) => (max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0);
+  const usage = [
+    { label: "Chamadas", used: m.calls, max: m.maxCalls, fmt: (n: number) => String(n) },
+    { label: "Tokens de entrada", used: m.inputTokens, max: m.maxInputTokens, fmt: (n: number) => n.toLocaleString("pt-BR") },
+    { label: "Tokens de saída", used: m.outputTokens, max: m.maxOutputTokens, fmt: (n: number) => n.toLocaleString("pt-BR") },
+    { label: "Tempo de modelo (min)", used: Math.round(m.modelMs / 60_000), max: m.maxMinutes, fmt: (n: number) => String(n) },
+  ];
+  const maxMs = Math.max(1, ...t.agents.map((a) => a.ms));
+  return (
+    <div className="mt-4 grid gap-6">
+      <Card>
+        <SectionTitle action={<Link href={`/performance?missao=${m.id}`} className="text-xs text-cyan-300 hover:underline">ver no painel Performance</Link>}>
+          Consumo e limites da missão
+        </SectionTitle>
+        <div className="grid gap-4 md:grid-cols-4">
+          {usage.map((u) => (
+            <div key={u.label}>
+              <div className="text-xs text-slate-400">{u.label}</div>
+              <div className="mt-1 text-lg font-semibold text-white">
+                {u.fmt(u.used)} <span className="text-xs font-normal text-slate-500">/ {u.fmt(u.max)}</span>
+              </div>
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                <div className={`h-full ${pctOf(u.used, u.max) >= 100 ? "bg-rose-400" : "bg-cyan-400"}`} style={{ width: `${pctOf(u.used, u.max)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-slate-500">
+          Limite por agente: {m.maxCallsPerAgent} chamadas. {m.sensitive ? (m.allowDataUse ? "Missão sensível — uso de provedores que treinam com dados foi autorizado." : "Missão sensível — provedores que podem usar os dados (Gemini gratuito) ficam bloqueados.") : ""}
+        </p>
+      </Card>
+
+      <Card>
+        <SectionTitle>Tempo por agente</SectionTitle>
+        {t.agents.length === 0 ? (
+          <p className="text-sm text-slate-500">Nenhuma chamada registrada ainda.</p>
+        ) : (
+          <ul className="grid gap-3">
+            {t.agents.map((a) => (
+              <li key={a.slug} className="grid gap-1">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Avatar name={a.name} color={a.color} size={20} />
+                  <span className="font-medium text-white">{a.name}</span>
+                  <span className="text-xs text-slate-400">
+                    {secs(a.ms)} · {a.calls} chamada(s) · {a.runs} execução(ões)
+                    {a.fallbacks ? ` · ${a.fallbacks} fallback(s)` : ""}
+                    {a.quota ? ` · ${a.quota} erro(s) de cota` : ""}
+                    {a.waitMs ? ` · ${secs(a.waitMs)} esperando cota` : ""}
+                  </span>
+                  <span className="ml-auto text-[11px] text-slate-500">{a.models.join(", ")}</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div className="h-full rounded-full" style={{ width: `${(a.ms / maxMs) * 100}%`, background: a.color }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card>
+        <SectionTitle>Chamadas em ordem</SectionTitle>
+        {t.calls.length === 0 ? (
+          <p className="text-sm text-slate-500">Nenhuma chamada registrada ainda.</p>
+        ) : (
+          <div className="max-h-[560px] overflow-auto">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="sticky top-0 bg-[#0b1020] text-slate-500">
+                <tr>
+                  <th className="pb-2 font-medium">Hora</th>
+                  <th className="pb-2 font-medium">Agente</th>
+                  <th className="pb-2 font-medium">Etapa</th>
+                  <th className="pb-2 font-medium">Provedor · modelo</th>
+                  <th className="pb-2 font-medium">Resultado</th>
+                  <th className="pb-2 text-right font-medium">Latência</th>
+                  <th className="pb-2 text-right font-medium">Tokens</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.04] text-slate-300">
+                {t.calls.map((c) => (
+                  <tr key={c.id}>
+                    <td className="py-1.5 tabular-nums text-slate-500">{timeOnly(c.at)}</td>
+                    <td className="py-1.5">{c.agent}</td>
+                    <td className="py-1.5 text-slate-400">{c.purpose}</td>
+                    <td className="py-1.5">
+                      {c.provider} · {c.model}
+                      {c.isFallback && <Badge tone="ml-1 border-violet-400/40 text-violet-300">fallback</Badge>}
+                      {c.retryIndex > 0 && <Badge tone="ml-1 border-slate-500/40 text-slate-400">retry {c.retryIndex}</Badge>}
+                      {c.repair && <Badge tone="ml-1 border-amber-400/40 text-amber-300">reparo</Badge>}
+                      {c.cached && <Badge tone="ml-1 border-cyan-400/40 text-cyan-300">cache</Badge>}
+                    </td>
+                    <td className={`py-1.5 ${callTone[c.status] ?? ""}`} title={c.error ?? undefined}>
+                      {c.status.toLowerCase()}
+                      {c.errorKind ? ` (${c.errorKind})` : ""}
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {secs(c.latencyMs)}
+                      {c.waitMs ? <span className="text-slate-500"> +{secs(c.waitMs)} fila</span> : null}
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums">{c.tokens.toLocaleString("pt-BR")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
 
 function OverviewSections({ m, isMock }: { m: MissionDetail; isMock: boolean }) {
   return (

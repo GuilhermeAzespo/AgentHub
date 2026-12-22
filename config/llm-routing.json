@@ -1,0 +1,16 @@
+{
+  "_comentario": "Roteamento inicial por agente: primeiro provedor, depois os fallbacks (só gratuitos). tier main = modelo principal, fast = modelo rápido do provedor. A tela Provedores de IA sobrescreve isto sem precisar de novo deploy. 'paid' define o modelo pago futuro de um agente (só usado no perfil paid).",
+  "routing": {
+    "atlas": [["gemini", "main"], ["groq", "main"], ["openrouter", "main"]],
+    "kai": [["gemini", "main"], ["groq", "main"], ["openrouter", "main"]],
+    "vera": [["gemini", "main"], ["groq", "main"], ["openrouter", "main"]],
+    "rex": [["gemini", "main"], ["groq", "main"], ["openrouter", "main"]],
+    "bia": [["gemini", "main"], ["groq", "main"], ["openrouter", "main"]],
+    "sofia": [["gemini", "fast"], ["groq", "fast"], ["openrouter", "main"]],
+    "mia": [["gemini", "fast"], ["groq", "fast"], ["openrouter", "main"]],
+    "leo": [["groq", "fast"], ["gemini", "fast"], ["openrouter", "main"]],
+    "otto": [["groq", "fast"], ["gemini", "fast"], ["openrouter", "main"]],
+    "default": [["gemini", "fast"], ["groq", "fast"], ["openrouter", "main"]]
+  },
+  "paid": {}
+}

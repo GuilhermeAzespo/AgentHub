@@ -111,11 +111,45 @@ export class MockProvider implements LLMProvider {
               ]
             : []),
           "## Observações",
-          "Este resultado foi gerado pelo MockProvider. Conecte um provedor real (LLM_PROVIDER) para obter conteúdo de verdade.",
+          "Este resultado foi gerado pelo MockProvider. Configure uma chave gratuita em Provedores de IA (perfil free) para obter conteúdo de verdade.",
         ].join("\n");
       }
+      case "health":
+        return "OK";
+      case "benchmark":
+        return mockBenchmark(String(h.case ?? ""));
+      default:
+        return "[SIMULADO] ok";
     }
   }
+}
+
+/** Respostas simuladas do benchmark (mesmo formato esperado dos modelos reais). */
+function mockBenchmark(kind: string): string {
+  if (kind === "plan") return JSON.stringify(buildMockPlan("Lançamento do newsletter", "Planejar o lançamento do newsletter mensal da empresa."));
+  if (kind === "code") {
+    return [
+      "```js",
+      "function slugify(text) {",
+      "  return String(text)",
+      "    .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')",
+      "    .toLowerCase().trim()",
+      "    .replace(/[^a-z0-9]+/g, '-')",
+      "    .replace(/^-+|-+$/g, '');",
+      "}",
+      "```",
+    ].join("\n");
+  }
+  if (kind === "review") {
+    return JSON.stringify({
+      approved: false,
+      summary: "[SIMULADO] A função divide por zero quando a lista está vazia.",
+      approvedPoints: ["Código curto e legível"],
+      risks: ["Divisão por zero com lista vazia retorna NaN"],
+      requestedChanges: ["Tratar lista vazia (retornar 0) antes de dividir"],
+    });
+  }
+  return "[SIMULADO] ok";
 }
 
 /** Plano simulado: varia um pouco conforme o objetivo envolver software ou não. */

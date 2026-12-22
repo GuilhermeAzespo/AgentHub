@@ -15,15 +15,16 @@ import type {
   TaskRecord,
   ToolInfo,
 } from "@/domain/types";
-import { TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
-import type { LLMProvider, LLMPurpose } from "@/providers/types";
+import { DEFAULT_MISSION_CEILINGS, TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
+import type { CallMeta, LLMProvider, LLMPurpose } from "@/providers/types";
+import { ProviderDecisionError, QuotaExhaustedError } from "@/providers/types";
 import type { Store } from "@/persistence/store";
 import { getToolExecutor } from "@/tools/executor";
 import { MAX_REVIEW_ROUNDS, type CodeDeliveryPort, type WorkspaceInfo } from "@/code/port";
 import type { GateVerdict, SecurityPort } from "@/security/port";
 import { parseRedTeam, parseTriage, redTeamPrompt, triagePrompt, type GateItem, type RedTeamResult, type TriageResult } from "@/security/ai";
 import { ownerFor, SEVERITY_LABEL } from "@/security/types";
-import { checkMissionGuards, TimeoutError, withTimeout, type GuardViolation } from "./guards";
+import { checkMissionGuards, checkUsageCeilings, MissionPauseError, TimeoutError, withTimeout, type GuardViolation } from "./guards";
 import { approvalRequiredForTool, canUseTool } from "./policy";
 import {
   agentSystemPrompt,
@@ -44,7 +45,18 @@ export interface OrchestratorOptions {
   defaultCostLimitUsd?: number;
   defaultTokenLimit?: number;
   defaultMaxIterations?: number;
+  /** Tetos de uso dos modelos por missão (chamadas, tokens, tempo). */
+  defaultCeilings?: Partial<typeof DEFAULT_MISSION_CEILINGS>;
 }
+
+/** Validação da saída estruturada por finalidade (reparo + fallback no roteador). */
+const VALIDATORS: Partial<Record<LLMPurpose, (text: string) => void>> = {
+  plan: (t) => void parsePlan(t),
+  review: (t) => void parseReview(t),
+  code_review: (t) => void parseCodeReview(t),
+  red_team: (t) => void parseRedTeam(t),
+  triage: (t) => void parseTriage(t),
+};
 
 interface Ctx {
   agents: AgentProfile[];
@@ -110,6 +122,10 @@ export class Orchestrator {
       tokenLimit: input.tokenLimit ?? this.opts.defaultTokenLimit ?? 200_000,
       maxIterations: input.maxIterations ?? this.opts.defaultMaxIterations ?? 20,
       provider: this.provider.id,
+      sensitive: !!input.sensitive,
+      ...DEFAULT_MISSION_CEILINGS,
+      ...this.opts.defaultCeilings,
+      ...input.ceilings,
     });
     await this.store.addEvent({
       missionId: mission.id,
@@ -180,11 +196,31 @@ export class Orchestrator {
         break;
       case "BUDGET":
         if (approved) {
-          await this.store.updateMission(missionId, {
-            costLimitUsd: Number(p.suggestedCostLimitUsd),
-            tokenLimit: Number(p.suggestedTokenLimit),
-          });
+          // Aplica só os limites sugeridos nesta aprovação (custo/tokens ou um teto de uso).
+          const patch: Record<string, number> = {};
+          const map: [string, string][] = [
+            ["suggestedCostLimitUsd", "costLimitUsd"],
+            ["suggestedTokenLimit", "tokenLimit"],
+            ["suggestedMaxCalls", "maxCalls"],
+            ["suggestedMaxCallsPerAgent", "maxCallsPerAgent"],
+            ["suggestedMaxInputTokens", "maxInputTokens"],
+            ["suggestedMaxOutputTokens", "maxOutputTokens"],
+            ["suggestedMaxMinutes", "maxMinutes"],
+          ];
+          for (const [from, to] of map) if (p[from] !== undefined && Number.isFinite(Number(p[from]))) patch[to] = Number(p[from]);
+          await this.store.updateMission(missionId, patch);
         } else failMission = "Usuário não autorizou aumento de orçamento.";
+        break;
+      case "PROVIDER":
+        if (approved) {
+          // Sensível: libera provedor com uso de dados só nesta missão. Chave/cota: tenta de novo.
+          if (p.reason === "sensitive") await this.store.updateMission(missionId, { allowDataUse: true });
+          this.provider.release?.(typeof p.provider === "string" ? p.provider : null);
+          await this.store.updateMission(missionId, { waitReason: null, resumeAt: null });
+        } else {
+          await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date(), waitReason: null, resumeAt: null });
+          await this.store.addEvent({ missionId, type: "MISSION_CANCELLED", summary: "Missão encerrada pelo usuário na decisão sobre o provedor de IA." });
+        }
         break;
       case "ITERATION_LIMIT":
         if (approved) {
@@ -336,6 +372,8 @@ export class Orchestrator {
       mission = await this.store.updateMission(missionId, {
         status: "RUNNING",
         startedAt: mission.startedAt ?? new Date(),
+        waitReason: null,
+        resumeAt: null,
       });
 
       for (;;) {
@@ -377,10 +415,14 @@ export class Orchestrator {
           summary: `Iteração ${mission.iterations}: ${ready.length} tarefa(s) em ${ready.length > 1 ? "paralelo" : "execução"}.`,
           data: { tasks: ready.map((t) => t.key) },
         });
-        // Tarefas prontas são independentes entre si: rodam em paralelo.
-        await Promise.all(ready.map((t) => this.executeTask(mission!, t, tasks, ctx)));
+        // Tarefas prontas são independentes entre si: rodam em paralelo. Todas
+        // terminam antes de tratar uma pausa (cota/decisão/teto), sem corrida.
+        const results = await Promise.allSettled(ready.map((t) => this.executeTask(mission!, t, tasks, ctx)));
+        const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);
+        if (rejected.length) throw rejected.find((e) => e instanceof MissionPauseError) ?? rejected[0];
       }
     } catch (err) {
+      if (err instanceof MissionPauseError) return this.pauseMission(missionId, err);
       const msg = err instanceof Error ? err.message : String(err);
       const ctx = await this.loadContext().catch(() => null);
       if (ctx) return this.block(mission, ctx, `Erro inesperado no orquestrador: ${msg}`);
@@ -859,9 +901,11 @@ export class Orchestrator {
     const bia = ctx.bySlug.get("bia") ?? null;
     const team = [rex, bia].filter((a): a is AgentProfile => !!a);
     for (const a of team) await this.store.setAgentStatus(a.id, "WORKING");
+    let openScanId: string | null = null;
     try {
       const start = await sec.startGate({ missionId: mission.id, simulate: this.provider.isMock, rexId: rex?.id ?? null });
       if (!start) return null;
+      openScanId = start.scanId;
       await this.store.addEvent({
         missionId: mission.id,
         agentId: rex?.id ?? null,
@@ -931,6 +975,7 @@ export class Orchestrator {
       }
 
       const verdict = await sec.finishGate(start.scanId);
+      openScanId = null;
       const reporter = bia ?? rex ?? ctx.orchestrator;
       await this.store.addMessage({
         missionId: mission.id,
@@ -975,6 +1020,10 @@ export class Orchestrator {
         );
       }
       return "fixing";
+    } catch (e) {
+      // Pausa no meio do portão (cota/teto): fecha a varredura aberta; a próxima rodada refaz.
+      if (openScanId) await sec.finishGate(openScanId).catch(() => undefined);
+      throw e;
     } finally {
       for (const a of team) await this.store.setAgentStatus(a.id, "ONLINE");
     }
@@ -1096,8 +1145,20 @@ export class Orchestrator {
     hints: Record<string, unknown>;
     timeoutMs?: number;
   }): Promise<CallResult> {
+    // Tetos antes de cada chamada (missão inteira e por agente): pausa sem gastar tentativa.
+    const fresh = (await this.store.getMission(p.mission.id)) ?? p.mission;
+    const ceiling = checkUsageCeilings(fresh);
+    if (ceiling) throw new MissionPauseError({ kind: "guard", violation: ceiling });
+    if ((await this.store.countAgentRuns(fresh.id, p.agent.id)) >= fresh.maxCallsPerAgent) {
+      throw new MissionPauseError({
+        kind: "guard",
+        violation: { kind: "USAGE", limit: "agentCalls", agentName: p.agent.name, message: `${p.agent.name} atingiu o teto de ${fresh.maxCallsPerAgent} chamadas nesta missão.` },
+      });
+    }
+
     const startedAt = new Date();
-    const model = !p.agent.model || p.agent.model.startsWith("mock") ? this.provider.defaultModel : p.agent.model;
+    // No mock o modelo do agente é simbólico; no free/paid quem escolhe é o roteamento.
+    const model = this.provider.isMock ? (!p.agent.model || p.agent.model.startsWith("mock") ? this.provider.defaultModel : p.agent.model) : undefined;
     const base = {
       missionId: p.mission.id,
       taskId: p.taskId ?? null,
@@ -1105,10 +1166,18 @@ export class Orchestrator {
       kind: p.kind,
       attempt: p.attempt,
       provider: this.provider.id,
-      model,
+      model: model ?? "roteado",
       isMock: this.provider.isMock,
       startedAt,
     };
+    const metrics = (meta: CallMeta | null | undefined) => ({
+      retries: meta?.retries ?? 0,
+      fallbacks: meta?.fallbacks ?? 0,
+      quotaWaitMs: meta?.quotaWaitMs ?? 0,
+      contextTrimmed: meta?.contextTrimmed ?? 0,
+      cached: meta?.cached ?? false,
+      errorKind: meta?.errorKind ?? null,
+    });
     try {
       const res = await withTimeout(p.timeoutMs ?? this.taskTimeoutMs, (signal) =>
         this.provider.complete({
@@ -1118,36 +1187,62 @@ export class Orchestrator {
           prompt: p.prompt,
           hints: p.hints,
           signal,
+          agentSlug: p.agent.slug,
+          missionId: p.mission.id,
+          taskId: p.taskId ?? null,
+          sensitive: fresh.sensitive,
+          allowDataUse: fresh.allowDataUse,
+          validate: VALIDATORS[p.purpose],
         }),
       );
       const finishedAt = new Date();
+      const durationMs = finishedAt.getTime() - startedAt.getTime();
       await this.store.addRun({
         ...base,
+        provider: res.meta?.provider && !this.provider.isMock ? res.meta.provider : base.provider,
         model: res.model,
         status: "SUCCESS",
         inputTokens: res.inputTokens,
         outputTokens: res.outputTokens,
         costUsd: res.costUsd,
-        durationMs: finishedAt.getTime() - startedAt.getTime(),
+        durationMs,
         output: res.text.slice(0, 20_000),
         finishedAt,
+        ...metrics(res.meta),
       });
-      await this.store.addMissionUsage(p.mission.id, res.inputTokens + res.outputTokens, res.costUsd);
+      await this.store.addMissionUsage(p.mission.id, {
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+        costUsd: res.costUsd,
+        calls: res.meta?.cached ? 0 : Math.max(1, res.meta?.attempts ?? 1),
+        modelMs: durationMs,
+      });
       return { ok: true, text: res.text };
     } catch (err) {
       const timeout = err instanceof TimeoutError;
       const error = err instanceof Error ? err.message : String(err);
       const finishedAt = new Date();
+      const durationMs = finishedAt.getTime() - startedAt.getTime();
+      const meta = err instanceof QuotaExhaustedError || err instanceof ProviderDecisionError ? err.meta : null;
       await this.store.addRun({
         ...base,
         status: timeout ? "TIMEOUT" : "FAILED",
         inputTokens: 0,
         outputTokens: 0,
         costUsd: 0,
-        durationMs: finishedAt.getTime() - startedAt.getTime(),
+        durationMs,
         error,
         finishedAt,
+        ...metrics(meta),
+        errorKind: err instanceof QuotaExhaustedError ? "quota" : err instanceof ProviderDecisionError ? err.reason : meta?.errorKind ?? (timeout ? "timeout" : null),
       });
+      await this.store.addMissionUsage(p.mission.id, { inputTokens: 0, outputTokens: 0, costUsd: 0, calls: meta?.attempts ?? (this.provider.isMock ? 0 : 1), modelMs: durationMs });
+      if (err instanceof QuotaExhaustedError) {
+        throw new MissionPauseError({ kind: "quota", retryAt: err.retryAt, detail: err.message });
+      }
+      if (err instanceof ProviderDecisionError) {
+        throw new MissionPauseError({ kind: "decision", reason: err.reason, provider: err.provider, detail: err.message });
+      }
       await this.store.addEvent({
         missionId: p.mission.id,
         taskId: p.taskId ?? null,
@@ -1178,26 +1273,115 @@ export class Orchestrator {
     });
   }
 
-  private async raiseGuard(mission: MissionRecord, v: GuardViolation, ctx: Ctx): Promise<MissionRecord> {
-    const payload =
-      v.kind === "BUDGET"
-        ? {
-            currentCostUsd: mission.totalCostUsd,
-            currentTokens: mission.totalTokens,
-            suggestedCostLimitUsd: round(Math.max(mission.costLimitUsd, mission.totalCostUsd) * 1.5, 4),
-            suggestedTokenLimit: Math.ceil(Math.max(mission.tokenLimit, mission.totalTokens) * 1.5),
-          }
-        : { suggestedMaxIterations: mission.maxIterations + Math.max(5, Math.ceil(mission.maxIterations / 2)) };
+  private async raiseGuard(missionIn: MissionRecord, v: GuardViolation, ctx: Ctx): Promise<MissionRecord> {
+    const mission = (await this.store.getMission(missionIn.id)) ?? missionIn;
+    const grow = (n: number) => Math.ceil(n * 1.5);
+    const usage = {
+      calls: mission.calls,
+      inputTokens: mission.inputTokens,
+      outputTokens: mission.outputTokens,
+      modelMinutes: round(mission.modelMs / 60_000, 1),
+      costUsd: round(mission.totalCostUsd, 4),
+    };
+    let payload: Record<string, unknown>;
+    let title: string;
+    if (v.kind === "BUDGET") {
+      title = "Orçamento da missão atingido";
+      payload = {
+        currentCostUsd: mission.totalCostUsd,
+        currentTokens: mission.totalTokens,
+        suggestedCostLimitUsd: round(Math.max(mission.costLimitUsd, mission.totalCostUsd) * 1.5, 4),
+        suggestedTokenLimit: grow(Math.max(mission.tokenLimit, mission.totalTokens)),
+      };
+    } else if (v.kind === "USAGE") {
+      const s: Record<typeof v.limit, [string, number, string]> = {
+        calls: ["suggestedMaxCalls", grow(mission.maxCalls), "Teto de chamadas atingido"],
+        agentCalls: ["suggestedMaxCallsPerAgent", grow(mission.maxCallsPerAgent), `Teto de chamadas por agente atingido${v.agentName ? ` (${v.agentName})` : ""}`],
+        inputTokens: ["suggestedMaxInputTokens", grow(mission.maxInputTokens), "Teto de tokens de entrada atingido"],
+        outputTokens: ["suggestedMaxOutputTokens", grow(mission.maxOutputTokens), "Teto de tokens de saída atingido"],
+        minutes: ["suggestedMaxMinutes", grow(mission.maxMinutes), "Tempo máximo de modelo atingido"],
+      };
+      const [field, value, t] = s[v.limit];
+      title = t;
+      payload = { limit: v.limit, usage, [field]: value };
+    } else {
+      title = "Limite de iterações atingido";
+      payload = { suggestedMaxIterations: mission.maxIterations + Math.max(5, Math.ceil(mission.maxIterations / 2)) };
+    }
+    const consumption = `Consumo até aqui: ${usage.calls} chamada(s), ${usage.inputTokens} tokens de entrada, ${usage.outputTokens} de saída, ${usage.modelMinutes} min de modelo, US$ ${usage.costUsd.toFixed(4)}.`;
+    // Tarefas em andamento voltam para a fila (sem perder tentativa).
+    await this.requeueInFlight(mission.id, ctx);
     await this.store.createApproval({
       missionId: mission.id,
       requestedById: ctx.orchestrator.id,
-      kind: v.kind,
-      title: v.kind === "BUDGET" ? "Orçamento da missão atingido" : "Limite de iterações atingido",
-      reason: `${v.message} A missão foi pausada. Aprovar aumenta o limite e retoma; recusar encerra a missão.`,
+      kind: v.kind === "USAGE" ? "BUDGET" : v.kind,
+      title,
+      reason: `${v.message} ${consumption} A missão foi pausada. Aprovar aumenta o limite e retoma; recusar encerra a missão.`,
       payload,
     });
     await this.store.addEvent({ missionId: mission.id, type: "GUARD_TRIGGERED", summary: v.message, data: payload });
     return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL" });
+  }
+
+  /** Tarefas que estavam no meio (execução ou revisão) voltam para a fila sem gastar tentativa. */
+  private async requeueInFlight(missionId: string, ctx: Ctx) {
+    for (const t of await this.store.listTasks(missionId)) {
+      if (t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") {
+        await this.store.updateTask(t.id, { status: "TODO", attempts: Math.max(0, t.attempts - 1) });
+      }
+    }
+    for (const a of ctx.agents) if (a.status === "WORKING") await this.store.setAgentStatus(a.id, "ONLINE");
+    for (const a of await this.store.listAgents()) if (a.status === "WORKING") await this.store.setAgentStatus(a.id, "ONLINE");
+  }
+
+  /**
+   * Pausa limpa: cota gratuita esgotada (retoma sozinha na previsão), decisão
+   * sobre provedor (sensível/chave/sem provedor) ou teto de uso.
+   */
+  private async pauseMission(missionId: string, e: MissionPauseError): Promise<MissionRecord> {
+    const ctx = await this.loadContext();
+    const mission = (await this.store.getMission(missionId))!;
+    if (e.pause.kind === "guard") return this.raiseGuard(mission, e.pause.violation, ctx);
+    await this.requeueInFlight(missionId, ctx);
+
+    if (e.pause.kind === "quota" && e.pause.retryAt) {
+      const at = e.pause.retryAt;
+      const hhmm = at.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: process.env.APP_TIMEZONE || "America/Sao_Paulo" });
+      await this.store.addEvent({
+        missionId,
+        type: "QUOTA_WAIT",
+        summary: `Aguardando cota gratuita: ${e.pause.detail} Retomada automática prevista para ${hhmm}.`,
+        data: { resumeAt: at.toISOString() },
+      });
+      return this.store.updateMission(missionId, { status: "PAUSED", waitReason: `Aguardando cota gratuita. ${e.pause.detail}`.slice(0, 500), resumeAt: at });
+    }
+
+    const p = e.pause;
+    const reason = p.kind === "quota" ? "quota" : p.reason;
+    const titles: Record<string, string> = {
+      quota: "Cota gratuita esgotada, sem previsão de retorno",
+      sensitive: "Missão sensível: provedor gratuito usaria o conteúdo",
+      auth: "Provedor de IA recusou a chave",
+      config: "Nenhum provedor de IA disponível",
+      paid: "Modelo pago bloqueado",
+    };
+    const actions: Record<string, string> = {
+      quota: "Aprovar tenta de novo agora; recusar encerra a missão.",
+      sensitive: "Aprovar libera esse provedor só para esta missão (o conteúdo pode ser usado pelo provedor); recusar encerra a missão. Alternativa: configure outro provedor gratuito para este agente em Provedores de IA e aprove.",
+      auth: "Corrija a chave ou o modelo em Provedores de IA e aprove para tentar de novo; recusar encerra a missão.",
+      config: "Configure uma chave em Provedores de IA e aprove para tentar de novo; recusar encerra a missão.",
+      paid: "Ajuste o perfil em Provedores de IA e aprove para tentar de novo; recusar encerra a missão.",
+    };
+    await this.store.createApproval({
+      missionId,
+      requestedById: ctx.orchestrator.id,
+      kind: "PROVIDER",
+      title: titles[reason] ?? "Decisão sobre o provedor de IA",
+      reason: `${p.detail} ${actions[reason] ?? ""}`.trim(),
+      payload: { reason, provider: p.kind === "decision" ? p.provider : null },
+    });
+    await this.store.addEvent({ missionId, type: "PROVIDER_DECISION", summary: `${titles[reason] ?? "Decisão sobre o provedor"}: ${p.detail}` });
+    return this.store.updateMission(missionId, { status: "AWAITING_APPROVAL", waitReason: titles[reason] ?? null, resumeAt: null });
   }
 
   private async block(mission: MissionRecord, ctx: Ctx, reason: string): Promise<MissionRecord> {

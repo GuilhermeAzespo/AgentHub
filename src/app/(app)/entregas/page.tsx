@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { listDeliveries } from "@/lib/queries";
 import { providerInfo } from "@/lib/runtime";
+import { ensureLlmSettings } from "@/lib/llm-server";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { Badge, Empty, MockBadge, PageHeader, dateTime, money } from "@/components/ui";
 import { deliveryStatusLabel, deliveryStatusTone, prStatusLabel, testStatusLabel } from "@/domain/labels";
@@ -9,7 +10,7 @@ import { DemoDeliveryButton } from "@/components/code/DeliveryActions";
 export const dynamic = "force-dynamic";
 
 export default async function DeliveriesPage() {
-  const list = await listDeliveries();
+  const [list] = await Promise.all([listDeliveries(), ensureLlmSettings()]);
   const mock = providerInfo().isMock;
   const live = list.some((d) => d.status === "IN_PROGRESS" || d.status === "IN_REVIEW");
   return (

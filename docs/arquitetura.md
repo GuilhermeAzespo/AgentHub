@@ -31,7 +31,7 @@
 | `src/orchestrator/policy.ts` | Regras puras: `canUseTool` (permissão por cargo) e `approvalRequiredForTool` (aprovação humana). |
 | `src/orchestrator/guards.ts` | Limites de iterações, custo e tokens, e `withTimeout` com `AbortSignal`. |
 | `src/orchestrator/prompts.ts` | Montagem de prompts, extração de JSON, schemas zod e validação do grafo do plano (chaves, agentes, dependências, ciclos). |
-| `src/providers` | Interface `LLMProvider`, `MockProvider`, stubs de Anthropic/OpenAI/local e a fábrica por `LLM_PROVIDER`. |
+| `src/providers` | Interface `LLMProvider`; `MockProvider`; `RouterProvider` (rota por agente, fila, breaker, retry, reparo, fallback só gratuito); adaptadores HTTP (Gemini/Groq/OpenRouter compatíveis com OpenAI; Anthropic/OpenAI pagos); configuração padrão < ambiente < tela. Ver [Camada de provedores](#camada-de-provedores-de-ia). |
 | `src/tools` | Executores de ferramentas. Todos são simulados nesta versão. A checagem de permissão e de aprovação acontece **antes**, no motor. |
 | `src/persistence` | Porta `Store` com duas implementações: `PrismaStore` (produção) e `MemoryStore` (testes rápidos, sem banco). |
 | `src/lib` | Consultas para as telas e composição do orquestrador para o servidor (`getOrchestrator`, `runInBackground`). |
@@ -45,6 +45,9 @@
 `Department` 1─N `Agent` (com hierarquia `reportsTo`) · `Agent` N─N `Tool` via `AgentToolPermission` · `Mission` 1─N `Task` · `Task` N─N `Task` via `TaskDependency` · `Mission` 1─N `Message`, `Approval`, `Run`, `Event`, `Memory`.
 
 - **Run**: cada chamada a um provedor (planejar, executar, revisar, consolidar), com tentativa, modelo, flag `isMock`, tokens, custo, duração, status (`SUCCESS`/`FAILED`/`TIMEOUT`) e erro.
+- **LlmCall**: cada requisição HTTP (ou bloqueio/pulo) feita pelo roteador: provedor, modelo, status, tipo de erro, fallback, retry, reparo, cache, latência, espera na fila, tokens, custo, corte de contexto. Base do painel Performance. Nunca guarda conteúdo nem chave.
+- **AppSetting** (ajustes da tela Provedores de IA), **ProviderSecret** (chaves cifradas com AES-256-GCM), **ProviderHealth** (último teste, cota, modelos validados) e **BenchmarkRun**.
+- **Mission** ganhou tetos (`maxCalls`, `maxCallsPerAgent`, `maxInputTokens`, `maxOutputTokens`, `maxMinutes`) e o consumo (`calls`, tokens, `modelMs`), além de `sensitive`/`allowDataUse` e `waitReason`/`resumeAt` (espera por cota).
 - **Event**: log cronológico de tudo (tela de Atividade).
 - **Memory**: conhecimento compartilhado (escopos `CORPORATE`, `MISSION`, `AGENT`). O plano e o resultado final de cada missão são gravados aqui.
 - **User** / **Session** / **LoginAttempt**: usuários do painel (hash scrypt), sessões (só o hash SHA-256 do token) e tentativas de login para o limite por e-mail e por IP.
@@ -120,6 +123,9 @@ No renderizador, piso, luz e sombras vão numa passada de chão; móveis são pr
 | `BLOCKED` | plano inválido, tarefas esgotaram tentativas, erro inesperado | tenta de novo as tarefas com falha (ou replaneja) | missão FAILED |
 | `MERGE` | entrega de código revisada pela Vera e pelo portão de segurança | **mesclar** (exige testes passando ou aceite do risco, e nenhum crítico/alto aberto) → COMPLETED + checagem de release | **pedir ajustes** (vira tarefa `F<n>` do Kai, retoma) ou **rejeitar** (CANCELLED) |
 | `SECURITY_FIX` | teste regular achou crítico/alto (Bia abre a missão de correção com a tarefa pronta) | cria o workspace e a missão roda (Kai/Otto corrigem → Vera → portão) | missão cancelada; achados seguem abertos no painel |
+| `PROVIDER` | missão sensível só com provedor que usa o conteúdo; chave recusada (401/403/404); nenhum provedor com chave; gratuitos sem cota e sem previsão | libera o provedor nesta missão (sensível) ou tenta de novo depois de corrigir a configuração | missão CANCELLED |
+
+O teto de uso (chamadas, tokens, minutos de modelo) gera um `BUDGET` com o consumo e o novo limite sugerido. Cota gratuita esgotada **com** previsão não gera aprovação: a missão fica `PAUSED` com `waitReason`/`resumeAt`, e o job de `src/lib/llm-jobs.ts` (a cada 30 s) a retoma no horário.
 
 Depois de decidida a última aprovação pendente, a missão vai para `PAUSED` e a API a retoma automaticamente.
 
@@ -162,11 +168,33 @@ O motor conversa com a entrega só pela porta `CodeDeliveryPort` ([src/code/port
 ### Proteções contra loop e custo
 
 - **Iterações**: cada onda conta 1 e `maxIterations` é definido por missão.
+- **Tetos de uso**: chamadas (missão e por agente), tokens de entrada/saída e minutos de modelo, verificados antes de cada chamada; ao bater, pausa com aprovação `BUDGET`.
 - **Custo e tokens**: verificados antes de cada onda. Uma onda já iniciada termina, então o gasto pode passar um pouco do limite; isso é proposital para não deixar tarefas pela metade.
 - **Timeout por chamada**: `withTimeout` aborta o `AbortSignal` entregue ao provedor e registra um Run `TIMEOUT`.
 - **Tentativas por tarefa**: `maxAttempts` (padrão 3) vale para falhas e devoluções da revisão.
 - **Registro de cada tentativa**: um `Run` por chamada, com sucesso ou falha.
 - **Execução única**: um mapa em processo impede dois motores na mesma missão.
+
+### Camada de provedores de IA
+
+```
+engine.call(agente, purpose, validate) ── checa tetos da missão e por agente
+   └─ RouterProvider.complete
+        ├─ corta contexto (LLM_MAX_INPUT_CHARS) · cache de resposta idêntica
+        ├─ candidatos: [pago do agente → só no perfil paid] + cadeia gratuita do agente
+        │     pago bloqueado ─▶ LlmCall BLOCKED (nunca vira fallback)
+        │     sem chave ─▶ SKIPPED · sensível + Gemini gratuito ─▶ BLOCKED · breaker aberto ─▶ SKIPPED
+        ├─ fila do provedor (req/min + simultâneas) ─▶ adapter.chat
+        │     429 com Retry-After ≤ 8 s ─▶ espera e repete · senão breaker "quota" ─▶ próximo
+        │     5xx/timeout ─▶ backoff ─▶ breaker "down" ─▶ próximo
+        │     401/403/404 ─▶ breaker "misconfigured" ─▶ ProviderDecisionError (sem fallback)
+        │     saída inválida ─▶ 1 reparo no mesmo provedor ─▶ próximo
+        └─ nada respondeu ─▶ QuotaExhaustedError(retryAt) ou ProviderDecisionError
+engine: erros viram MissionPauseError ─▶ pauseMission (PAUSED com resumeAt, ou aprovação PROVIDER)
+        tarefas em andamento voltam para TODO; a onda usa Promise.allSettled
+```
+
+Configuração efetiva = padrão do catálogo < variáveis de ambiente < tela (cache em memória recarregado a cada 30 s). `ALLOW_PAID_MODELS` só vem do ambiente. Cada passo grava um `LlmCall` (pelo `prismaCallLogger`) e atualiza `ProviderHealth`; mensagens de erro passam por `scrubSecrets`.
 
 ### Execução em segundo plano
 

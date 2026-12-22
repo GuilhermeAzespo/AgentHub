@@ -80,6 +80,9 @@ enum ApprovalKind {
   MERGE
   /// Segurança: iniciar a correção de um achado crítico/alto de um teste regular.
   SECURITY_FIX
+  /// Provedores de IA: missão sensível x provedor gratuito com uso de dados,
+  /// chave recusada (401/403) ou cota gratuita esgotada sem previsão.
+  PROVIDER
 }
 
 enum ApprovalStatus {
@@ -211,6 +214,26 @@ model Mission {
   totalTokens    Int             @default(0)
   totalCostUsd   Float           @default(0)
   provider       String          @default("mock")
+
+  // Tetos de uso dos modelos (perfil free/paid). Ao bater, pausa e pede decisão.
+  maxCalls         Int           @default(60)
+  maxCallsPerAgent Int           @default(25)
+  maxInputTokens   Int           @default(400000)
+  maxOutputTokens  Int           @default(100000)
+  maxMinutes       Int           @default(45)
+  calls            Int           @default(0)
+  inputTokens      Int           @default(0)
+  outputTokens     Int           @default(0)
+  /// tempo somado das chamadas aos modelos (inclui espera por cota)
+  modelMs          Int           @default(0)
+  /// Missão sensível: não usa provedor gratuito cujo termo permite usar o conteúdo.
+  sensitive        Boolean       @default(false)
+  /// Decisão do usuário: liberou provedor com uso de dados nesta missão sensível.
+  allowDataUse     Boolean       @default(false)
+  /// Pausa por cota gratuita: motivo e previsão de retomada automática.
+  waitReason       String?
+  resumeAt         DateTime?
+  llmCalls         LlmCall[]
   planSummary    String?
   result         String?
   startedAt      DateTime?
@@ -344,10 +367,102 @@ model Run {
   durationMs   Int       @default(0)
   output       String?
   error        String?
+  /// Métricas do roteador de provedores (uma chamada lógica pode ter várias tentativas).
+  retries      Int       @default(0)
+  fallbacks    Int       @default(0)
+  quotaWaitMs  Int       @default(0)
+  contextTrimmed Int     @default(0)
+  cached       Boolean   @default(false)
+  errorKind    String?
   startedAt    DateTime
   finishedAt   DateTime
 
   @@index([missionId])
+}
+
+/// Cada tentativa de chamada a um provedor (performance por provedor/modelo/agente).
+model LlmCall {
+  id             String    @id @default(cuid())
+  /// agrupa as tentativas de uma mesma chamada lógica
+  callId         String
+  missionId      String?
+  mission        Mission?  @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId         String?
+  agentSlug      String?
+  purpose        String
+  profile        String
+  provider       String
+  model          String
+  /// SUCCESS | ERROR | BLOCKED | SKIPPED
+  status         String
+  /// quota | unavailable | timeout | auth | invalid | bad_request | paid_blocked | sensitive_blocked | circuit_open
+  errorKind      String?
+  httpStatus     Int?
+  error          String?
+  isFallback     Boolean   @default(false)
+  retryIndex     Int       @default(0)
+  repair         Boolean   @default(false)
+  cached         Boolean   @default(false)
+  latencyMs      Int       @default(0)
+  waitMs         Int       @default(0)
+  inputTokens    Int       @default(0)
+  outputTokens   Int       @default(0)
+  costUsd        Float     @default(0)
+  contextTrimmed Int       @default(0)
+  benchmarkId    String?
+  createdAt      DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([missionId])
+  @@index([provider, model])
+  @@index([agentSlug])
+  @@index([callId])
+}
+
+/// Configurações editáveis pela tela (perfil, modelos, roteamento, limites).
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+/// Chaves de API cifradas (AES-256-GCM). Nunca voltam ao navegador.
+model ProviderSecret {
+  provider  String   @id
+  cipher    String
+  iv        String
+  tag       String
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+/// Saúde de cada provedor (teste de conexão, validação de modelos, erros recentes).
+model ProviderHealth {
+  provider      String    @id
+  /// ok | misconfigured | quota | down | unknown
+  status        String    @default("unknown")
+  lastCheckAt   DateTime?
+  lastOkAt      DateTime?
+  lastError     String?
+  cooldownUntil DateTime?
+  /// modelos conferidos na lista do provedor: { "modelo": true/false }
+  models        Json?
+  updatedAt     DateTime  @updatedAt
+}
+
+/// Benchmark reproduzível (3 missões de exemplo x provedores disponíveis).
+model BenchmarkRun {
+  id         String    @id @default(cuid())
+  status     String    @default("RUNNING")
+  profile    String
+  startedBy  String?
+  providers  Json
+  results    Json?
+  report     String?
+  error      String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
 }
 
 /// Memória/conhecimento compartilhado da corporação.

@@ -2,7 +2,7 @@
 
 **AgentHub** é um orquestrador de agentes de IA organizado como uma **corporação**. Você é o dono/diretor e entrega uma **missão** ao **Atlas** (CEO / Orquestrador). Atlas e Sofia (Gerente de Projetos) montam o plano, delegam tarefas para os agentes especializados, acompanham a execução, Vera (QA) revisa cada entrega e Atlas consolida o resultado final. Ações sensíveis sempre passam pela sua aprovação, e tudo fica registrado: quem fez o quê, quando, com qual modelo, quantos tokens e quanto custou.
 
-> **Estado atual (v0.2):** login real, componentes de formulário próprios e escritório virtual em pixel art. O fluxo completo roda de verdade (orquestração, banco, permissões, aprovações, limites, telas), mas as **respostas dos agentes, as ferramentas e os custos são simulados** pelo `MockProvider`. A interface mostra isso claramente com uma faixa amarela e selos **SIMULADO**.
+> **Estado atual (v0.3):** login real, escritório virtual em pixel art e agentes usando **modelos gratuitos de verdade** (Google Gemini, Groq e OpenRouter), com roteamento por agente, fallback só entre gratuitos, controle de cota e painel de **Performance**. Basta colar uma chave em **Provedores de IA**. Sem nenhuma chave, o AgentHub continua em **modo simulação** (`MockProvider`) e diz isso com uma faixa amarela e selos **SIMULADO**. As **ferramentas** dos agentes (enviar mensagem, pagamento etc.) continuam simuladas.
 
 ## Equipe inicial
 
@@ -72,10 +72,15 @@ src/
     guards.ts              limites de iterações/custo/tokens e timeout
     prompts.ts             prompts, parsing e validação do plano (zod, detecção de ciclos)
   providers/
-    types.ts               interface LLMProvider
+    types.ts               interface LLMProvider e erros (cota, decisão, falha classificada)
+    catalog.ts             provedores (Gemini, Groq, OpenRouter; Anthropic/OpenAI pagos, desligados)
+    settings.ts            perfil (mock/free/paid), modelos, roteamento, tetos: padrão < ambiente < tela
+    adapters.ts            HTTP compatível com OpenAI (+ Anthropic), classificação de erros, Retry-After
+    control.ts             fila por provedor (req/min + simultâneas), breaker, cache, corte de contexto
+    router.ts              RouterProvider: rota por agente, retry, reparo de saída, fallback gratuito
     mock.ts                MockProvider (simulação determinística)
-    stubs.ts               pontos de integração Anthropic / OpenAI / local (não implementados)
-    index.ts               fábrica pelo LLM_PROVIDER
+    index.ts               fábrica pelo perfil efetivo
+config/llm-routing.json    roteamento inicial por agente (a tela Provedores de IA sobrescreve)
   tools/executor.ts        executores de ferramentas (todos simulados nesta versão)
   code/                    entrega de código: workspace no disco, diff (Myers), .zip/.patch,
                            GitHub (REST), validação de caminhos, varredura de segredos,
@@ -115,6 +120,8 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Segurança** (`/seguranca`): painel do Red Team / Blue Team. Veja [Segurança: Rex e Bia](#segurança-rex-red-team-e-bia-blue-team).
 - **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico, mais os avisos de segurança que pedem atenção.
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
+- **Performance** (`/performance`): chamadas, sucesso, latência média e p95, tokens, retries, fallbacks e erros de cota por provedor/modelo, por agente e por missão; filtros, exportação e benchmark. Veja [Performance e benchmark](#performance-e-benchmark).
+- **Provedores de IA** (`/configuracoes/ia`): perfil, chaves, modelo de cada agente, tetos e ritmo. Veja [Modelos gratuitos](#modelos-gratuitos-gemini-groq-e-openrouter).
 
 ## Login e segurança
 
@@ -318,6 +325,12 @@ Todas as rotas exigem sessão, exceto `/api/health`, `/api/auth/login` e `/api/p
 | PATCH | `/api/security/schedules/:id` | `{ enabled?, hour?, minute?, weekday?, monthDay? }` |
 | POST/DELETE | `/api/security/targets` · `/api/security/targets/:id` | autoriza / remove alvo do teste dinâmico |
 | POST | `/api/security/alerts/:id` | marca aviso como visto (`all` = todos) |
+| POST | `/api/llm/settings` | (admin) perfil, modelos, roteamento, tetos, ritmo, orçamento e preços; nunca recebe nem devolve chaves |
+| POST/DELETE | `/api/llm/keys` | (admin) `{ provider, key }` salva cifrada / `{ provider }` remove; a resposta nunca contém a chave |
+| POST | `/api/llm/test` | (admin) `{ provider }`: teste de conexão (consome 1 requisição da cota) |
+| POST | `/api/llm/paid` | (admin) `{ action: "approve", confirm: "ATIVAR PAGO" }` ou `{ action: "revoke" }`; 409 se `ALLOW_PAID_MODELS=false` |
+| POST / GET | `/api/llm/benchmark` | (admin) inicia o benchmark / `?id=` baixa o relatório .md |
+| GET | `/api/performance/export?format=md\|csv&periodo=24h\|7d\|30d&missao=&agente=` | exportação do painel Performance |
 
 ## Como funciona o mock
 
@@ -333,15 +346,71 @@ Os tokens são estimados (~4 caracteres por token) e o custo usa um preço **fic
 
 As ferramentas ([src/tools/executor.ts](src/tools/executor.ts)) também são simuladas: nenhuma mensagem é enviada, nenhum pagamento é feito e nada é apagado.
 
-## Conectando um provedor de IA de verdade
+## Modelos gratuitos (Gemini, Groq e OpenRouter)
 
-1. Implemente `complete()` na classe correspondente em [src/providers/stubs.ts](src/providers/stubs.ts) (`AnthropicProvider`, `OpenAIProvider` ou `LocalProvider`). O contrato está em [src/providers/types.ts](src/providers/types.ts): receber `system` + `prompt`, devolver `text`, `inputTokens`, `outputTokens` e `costUsd` (use `estimateCostUsd`), e respeitar o `signal` para cancelar no timeout.
-2. Adicione os preços reais do modelo em `pricing.ts`.
-3. Configure as variáveis: `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (opcional: `ANTHROPIC_MODEL`), ou `openai` + `OPENAI_API_KEY`, ou `local` + `LOCAL_LLM_BASE_URL`.
+### Onde criar as chaves
 
-Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pedem JSON para plano e revisão, e as respostas são validadas com zod. Um plano inválido (agente inexistente, dependência quebrada, ciclo) não executa: a missão pausa e pede orientação.
+| Provedor | Onde criar | Observação |
+|---|---|---|
+| Google Gemini | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Tier gratuito: **o Google pode usar o conteúdo enviado** para melhorar os produtos dele. Missões marcadas como sensíveis nunca vão para ele sem sua decisão. |
+| Groq | [console.groq.com/keys](https://console.groq.com/keys) | Rápido; bom para Leo e Otto. |
+| OpenRouter | [openrouter.ai/keys](https://openrouter.ai/keys) | Usa `openrouter/free` (ou qualquer modelo `:free`). Último fallback. |
 
-> Enquanto os stubs não forem implementados, escolher um provedor real faz as chamadas falharem com uma mensagem clara, e a missão pausa como "travada". Nada é fingido.
+Uma chave já basta para sair da simulação. Com as três, cada agente tem dois fallbacks.
+
+### Como configurar (sem deploy)
+
+1. Entre como administrador e abra **Provedores de IA** no menu.
+2. Cole a chave no card do provedor e clique em **Salvar**. Ela é **cifrada (AES-256-GCM) no servidor** e nunca volta ao navegador: a tela mostra só "configurada", a origem (painel/ambiente) e a saúde. A chave salva na tela tem prioridade sobre a variável de ambiente.
+3. Ao salvar, o AgentHub confere na lista de modelos do provedor se os modelos configurados existem (✓/✗), sem gastar cota de geração. **Testar conexão** faz uma chamada mínima e **consome uma requisição da cota** (a tela avisa antes).
+4. Pronto: no perfil **Automático** (padrão), havendo uma chave gratuita os agentes passam a usar IA real; sem chave, ficam em simulação e a faixa amarela explica o motivo.
+
+Também dá para usar só variáveis de ambiente (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`). Para voltar à simulação, escolha **Simulação** na tela ou defina `LLM_PROFILE=mock`.
+
+### Perfis
+
+| Perfil | O que faz |
+|---|---|
+| `mock` | Nenhuma IA é chamada (MockProvider). |
+| `free` | Padrão quando há chave. Só Gemini, Groq e OpenRouter no tier gratuito; custo US$ 0,00. |
+| `paid` | Preparado e **desligado**. Exige `ALLOW_PAID_MODELS=true` no servidor, orçamento por missão > 0, preço do modelo, chave e a sua aprovação digitando "ATIVAR PAGO". |
+
+**Nunca há fallback para pago.** Se todos os gratuitos ficarem sem cota, a missão pausa "aguardando cota gratuita" com a previsão de retorno e retoma sozinha; sem previsão, ela pede sua decisão.
+
+### Modelo de cada agente (padrão)
+
+| Agentes | 1º | 2º | 3º |
+|---|---|---|---|
+| Atlas, Kai, Vera, Rex, Bia | Gemini principal (`gemini-3.8-flash`) | Groq principal (`openai/gpt-oss-120b`) | OpenRouter (`openrouter/free`) |
+| Sofia, Mia | Gemini rápido (`gemini-3.5-flash-lite`) | Groq rápido (`openai/gpt-oss-20b`) | OpenRouter |
+| Leo, Otto | Groq rápido | Gemini rápido | OpenRouter |
+
+A tabela inicial está em [config/llm-routing.json](config/llm-routing.json) e a tela **Provedores de IA** muda tudo (cadeia de cada agente e nome dos modelos, ex.: `qwen/qwen3.8-27b` no Groq) sem deploy. O Organograma mostra o modelo atual de cada agente.
+
+### Limites e fallback
+
+- **Fila por provedor**: requisições por minuto e chamadas simultâneas (padrão Gemini 10/2, Groq 30/3, OpenRouter 20/2), para não estourar a cota.
+- **Retry com backoff** respeitando `Retry-After`/`retryDelay` (até 8 s no mesmo provedor); acima disso, o provedor entra em pausa (circuit breaker) e a chamada vai para o próximo gratuito.
+- **Fallback só** em 429, 5xx, tempo esgotado ou saída inválida depois de **uma** tentativa de reparo. **401/403/404** marcam o provedor como mal configurado e pedem sua decisão, sem trocar de provedor em silêncio.
+- **Saída validada** (plano, revisão, Red/Blue Team) antes de agir; nada é feito com resposta não validada.
+- **Tetos por missão** (padrão): 60 chamadas, 25 por agente, 400 mil tokens de entrada, 100 mil de saída, 45 min de modelo. Ao bater um teto, a missão pausa e pede decisão mostrando o consumo; aprovar aumenta o limite e retoma.
+- **Economia de contexto**: prompts acima de 24 mil caracteres são cortados no meio (com marcador e registro de quanto foi cortado), respostas idênticas vêm do cache (1 h) e as saídas pedidas são curtas e estruturadas.
+- **Missão sensível** (caixa no formulário de nova missão): provedores que podem usar o conteúdo (Gemini gratuito) são pulados; se não houver alternativa, a missão pede decisão antes de enviar qualquer coisa.
+
+### Trocar um agente para pago (futuro)
+
+Só por configuração: em **Provedores de IA → Modelo pago**, escolha o provedor/modelo do agente (ex.: Kai → Anthropic `claude-sonnet-5-5`), informe o preço por milhão de tokens e o orçamento por missão, defina `ALLOW_PAID_MODELS=true` e a chave do provedor pago no Easypanel e aprove a primeira ativação. O resto da corporação continua nos gratuitos, e se o pago falhar a cadeia gratuita assume (nunca o contrário).
+
+Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) pedem JSON para plano e revisão, e as respostas são validadas com zod. Um plano inválido (agente inexistente, dependência quebrada, ciclo) não executa.
+
+## Performance e benchmark
+
+Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente, provedor, modelo, horário, latência, espera na fila, tokens, tentativa, fallback, reparo, cache, erro e custo. **Nunca** o conteúdo nem as chaves.
+
+- **Performance** (`/performance`): totais, tabela por provedor/modelo e por agente (chamadas, taxa de sucesso, latência média e p95, tokens, retries, fallbacks, erros de cota, bloqueios, missões) e tabela por missão (tempo de modelo, tempo total, espera por cota, custo). Filtros por período, missão e agente; **Exportar .md / .csv**.
+- **Aba Desempenho** da missão: consumo contra cada teto, tempo por agente e a lista cronológica das chamadas (com selos de fallback, retry, reparo e cache).
+- **Benchmark reproduzível** (no fim da página Performance, só administrador): roda as mesmas 3 missões de exemplo (plano simples, função de código pequena com testes executados num processo isolado e revisão de um código com bug) em cada provedor configurado e compara tempo, tokens, sucesso e qualidade básica. Antes de começar, avisa quantas chamadas vai fazer, porque **consome cota**. O relatório sai em Markdown.
+- O escritório e os cards mostram **GRATUITO · Gemini/Groq** no perfil gratuito, e o "custo do dia" é o real (US$ 0,00 nos gratuitos).
 
 ## Variáveis de ambiente
 
@@ -351,9 +420,21 @@ Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pede
 | `PORT` | não | `3000` | Porta HTTP do servidor. |
 | `HOSTNAME` | não | `0.0.0.0` | Interface de escuta (precisa ser `0.0.0.0` no container). |
 | `NEXT_PUBLIC_APP_URL` | não | — | URL pública da aplicação. |
-| `LLM_PROVIDER` | não | `mock` | `mock`, `anthropic`, `openai` ou `local`. |
-| `ANTHROPIC_API_KEY` | se `anthropic` | — | Chave da Anthropic (segredo). |
-| `OPENAI_API_KEY` | se `openai` | — | Chave da OpenAI (segredo). |
+| `LLM_PROFILE` | não | automático | `free`, `mock` ou `paid`. Vazio: `free` se houver chave gratuita, senão `mock`. A tela Provedores de IA tem prioridade. |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` | não | — | Chaves gratuitas (segredo). Alternativa a colar na tela. |
+| `GEMINI_MODEL` / `GEMINI_FAST_MODEL` | não | `gemini-3.8-flash` / `gemini-3.5-flash-lite` | Modelos do Gemini. |
+| `GROQ_MODEL` / `GROQ_FAST_MODEL` | não | `openai/gpt-oss-120b` / `openai/gpt-oss-20b` | Modelos do Groq (ex.: `qwen/qwen3.8-27b`). |
+| `OPENROUTER_MODEL` | não | `openrouter/free` | Modelo gratuito do OpenRouter (ou um `:free`). |
+| `SETTINGS_ENCRYPTION_KEY` | recomendado | gerada em `WORKSPACE_ROOT/.keys` | Chave (32+ caracteres) que cifra as chaves salvas na tela. Se mudar, cole as chaves de novo. |
+| `ALLOW_PAID_MODELS` | não | `false` | Só `true` permite o perfil pago (ainda exige orçamento e sua aprovação). |
+| `PAID_BUDGET_USD_PER_MISSION` | não | `0` | Orçamento pago por missão. |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | não | — | Provedores pagos (preparados, desligados). |
+| `LLM_PRICES_JSON` | não | — | Preço por milhão de tokens: `{"modelo":{"inputPerMTok":3,"outputPerMTok":15}}`. |
+| `MISSION_MAX_CALLS` / `MISSION_MAX_CALLS_PER_AGENT` | não | `60` / `25` | Tetos de chamadas por missão / por agente. |
+| `MISSION_MAX_INPUT_TOKENS` / `MISSION_MAX_OUTPUT_TOKENS` / `MISSION_MAX_MINUTES` | não | `400000` / `100000` / `45` | Tetos de tokens e minutos de modelo por missão. |
+| `LLM_GEMINI_RPM` / `LLM_GEMINI_CONCURRENCY` (idem `GROQ`, `OPENROUTER`) | não | 10/2, 30/3, 20/2 | Ritmo de cada provedor. |
+| `LLM_MAX_INPUT_CHARS` | não | `24000` | Acima disso o prompt é cortado (com registro). |
+| `LLM_CALL_TIMEOUT_MS` | não | `45000` | Tempo máximo de cada chamada ao provedor. |
 | `RUN_SEED` | não | `false` | `true` cria/atualiza a equipe inicial ao subir o container (idempotente). |
 | `ADMIN_EMAIL` | no 1º deploy | — | E-mail do administrador inicial (usado só pelo seed). |
 | `ADMIN_PASSWORD` | no 1º deploy | — | Senha do administrador inicial (segredo; mín. 10 caracteres com letras e números). Remova depois do primeiro acesso. |
@@ -361,7 +442,6 @@ Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pede
 | `MOCK_LATENCY_MS` | não | `0` | Latência artificial do mock (ms). |
 | `TASK_TIMEOUT_MS` | não | `60000` | Timeout por chamada de agente. |
 | `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas, o "hoje" do calendário e o custo do dia. |
-| `LOCAL_LLM_BASE_URL` | se `local` | `http://localhost:11434/v1` | Endpoint compatível com OpenAI. |
 | `GITHUB_TOKEN` | não | — | Token do GitHub (segredo, só no servidor) para branch, commits, PR, checks e merge. Vazio = entrega local com `.zip`/`.patch`. |
 | `WORKSPACE_ROOT` | não | `./.workspaces` (imagem: `/data/workspaces`) | Pasta dos workspaces. No Easypanel, monte um volume persistente nela. |
 | `WORKSPACE_EXEC_ENABLED` | não | `false` | `true` executa de verdade os comandos permitidos neste container (veja os riscos no guia de deploy). |

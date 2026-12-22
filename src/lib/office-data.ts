@@ -2,6 +2,9 @@
 // execuções e eventos REAIS do banco e deriva o estado visual (src/office/state.ts).
 import { prisma } from "@/persistence/db";
 import { providerInfo } from "@/lib/runtime";
+import { ensureLlmSettings } from "@/lib/llm-server";
+import { PROVIDERS } from "@/providers/catalog";
+import { currentLlmConfig, resolveProfile } from "@/providers/settings";
 import { deriveOffice, RECENT_MS, type AgentVisual, type Flow } from "@/office/state";
 import { todayISO } from "@/components/form/date-utils";
 
@@ -30,6 +33,8 @@ export interface OfficeSnapshot {
   generatedAt: string;
   isMock: boolean;
   provider: string;
+  /** selo do estado real: "SIMULAÇÃO", "GRATUITO · Gemini/Groq"... */
+  providerLabel: string;
   summary: { working: number; activeMissions: number; pendingApprovals: number; costTodayUsd: number };
   agents: OfficeAgentDTO[];
   visuals: Record<string, AgentVisual>;
@@ -40,6 +45,15 @@ export interface OfficeSnapshot {
 }
 
 const ACTIVE = ["PLANNING", "RUNNING", "AWAITING_APPROVAL", "PAUSED"] as const;
+
+/** Modelo principal do agente no roteamento atual (ex.: "Gemini · gemini-3.8-flash"). */
+export function routeLabel(slug: string): string {
+  const cfg = currentLlmConfig();
+  const paid = resolveProfile(cfg).profile === "paid" ? cfg.paidRouting[slug] : undefined;
+  if (paid) return `${PROVIDERS[paid.provider].name} · ${paid.model}`;
+  const first = (cfg.routing[slug] ?? cfg.routing.default ?? [])[0];
+  return first ? `${PROVIDERS[first.provider].name.replace("Google ", "")} · ${cfg.models[first.provider][first.tier]}` : "—";
+}
 
 /** Início do dia de hoje no fuso da aplicação, em UTC. */
 export function startOfTodayUTC(tz = process.env.APP_TIMEZONE || "America/Sao_Paulo", now = new Date()): Date {
@@ -63,6 +77,8 @@ export function startOfTodayUTC(tz = process.env.APP_TIMEZONE || "America/Sao_Pa
 export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
   const now = new Date();
   const recentCut = new Date(now.getTime() - Math.max(RECENT_MS, 60_000));
+  await ensureLlmSettings();
+  const provider = providerInfo();
 
   const [agents, missions, tasks, approvals, costByAgent, costToday, events, messages, deliveryGroups] = await Promise.all([
     prisma.agent.findMany({
@@ -95,7 +111,8 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
       select: { id: true, kind: true, title: true, missionId: true, taskId: true, requestedById: true },
     }),
     prisma.run.groupBy({ by: ["agentId"], _sum: { costUsd: true }, _count: { _all: true } }),
-    prisma.run.aggregate({ where: { startedAt: { gte: startOfTodayUTC() } }, _sum: { costUsd: true } }),
+    // Fora da simulação, o custo do dia é só o uso real (US$ 0,00 enquanto for gratuito).
+    prisma.run.aggregate({ where: { startedAt: { gte: startOfTodayUTC() }, ...(provider.isMock ? {} : { isMock: false }) }, _sum: { costUsd: true } }),
     prisma.event.findMany({ where: { agentId: { not: null } }, orderBy: { createdAt: "desc" }, take: 120 }),
     prisma.message.findMany({
       where: { fromAgentId: { not: null } },
@@ -132,12 +149,12 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
   });
 
   const cost = new Map(costByAgent.map((c) => [c.agentId, { usd: c._sum.costUsd ?? 0, runs: c._count._all }]));
-  const provider = providerInfo();
 
   return {
     generatedAt: now.toISOString(),
     isMock: provider.isMock,
     provider: provider.id,
+    providerLabel: provider.label,
     summary: {
       working: Object.values(derived.agents).filter((v) => v.visual === "working" || v.visual === "reviewing").length,
       activeMissions: missions.filter((m) => (ACTIVE as readonly string[]).includes(m.status)).length,
@@ -151,7 +168,7 @@ export async function getOfficeSnapshot(): Promise<OfficeSnapshot> {
       role: a.role,
       specialty: a.specialty,
       description: a.description,
-      model: a.model,
+      model: provider.isMock ? a.model : routeLabel(a.slug),
       autonomy: a.autonomy,
       status: a.status,
       isOrchestrator: a.isOrchestrator,

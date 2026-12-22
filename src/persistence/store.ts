@@ -25,6 +25,21 @@ export interface NewMissionRecord {
   tokenLimit: number;
   maxIterations: number;
   provider: string;
+  sensitive?: boolean;
+  maxCalls?: number;
+  maxCallsPerAgent?: number;
+  maxInputTokens?: number;
+  maxOutputTokens?: number;
+  maxMinutes?: number;
+}
+
+/** Uso somado por chamada (atômico). */
+export interface UsageDelta {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  calls: number;
+  modelMs: number;
 }
 
 export interface NewTaskRecord {
@@ -68,6 +83,12 @@ export interface NewRun {
   durationMs: number;
   output?: string | null;
   error?: string | null;
+  retries?: number;
+  fallbacks?: number;
+  quotaWaitMs?: number;
+  contextTrimmed?: number;
+  cached?: boolean;
+  errorKind?: string | null;
   startedAt: Date;
   finishedAt: Date;
 }
@@ -113,7 +134,9 @@ export interface Store {
   getMission(id: string): Promise<MissionRecord | null>;
   updateMission(id: string, patch: MissionPatch): Promise<MissionRecord>;
   /** Soma uso de forma atômica (tarefas paralelas chamam ao mesmo tempo). */
-  addMissionUsage(id: string, tokens: number, costUsd: number): Promise<void>;
+  addMissionUsage(id: string, usage: UsageDelta): Promise<void>;
+  /** Quantas chamadas a modelo o agente já fez nesta missão (teto por agente). */
+  countAgentRuns(missionId: string, agentId: string): Promise<number>;
 
   createTasks(missionId: string, tasks: NewTaskRecord[]): Promise<TaskRecord[]>;
   listTasks(missionId: string): Promise<TaskRecord[]>;
