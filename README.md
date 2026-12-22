@@ -104,7 +104,7 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Nova missão** (`/missoes/nova`): objetivo, contexto, prazo, limite de custo, máximo de iterações, autonomia e, para missões de desenvolvimento, repositório e branch base.
 - **Detalhe da missão** (`/missoes/[id]`): plano, tarefas, linha do tempo, mensagens entre agentes, execuções e custos, aprovações e resultado final. Atualiza ao vivo enquanto roda. Missões com repositório ganham a aba **Entrega de código**.
 - **Entregas** (`/entregas`): todas as entregas de código com status, missão, repositório, branch, testes e PR. Selo no menu quando há entrega em revisão ou aguardando você.
-- **Repositórios** (`/repositorios`): conectar repositório do GitHub ou criar projeto novo, com a lista de comandos permitidos de teste/build.
+- **Repositórios** (`/repositorios`): conectar repositório do GitHub ou criar projeto novo, com a lista de comandos permitidos de teste/build. Com `GITHUB_TOKEN` configurado, os repositórios que o token enxerga aparecem numa lista com busca (e as branches para escolher a base); também dá para digitar `owner/repo` manualmente.
 - **Quadro de tarefas** (`/tarefas`): kanban (a fazer, fazendo, em revisão, aguardando aprovação, concluído), com filtros por missão, status e responsável (ficam na URL).
 - **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico.
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
@@ -250,6 +250,8 @@ Todas as rotas exigem sessão, exceto `/api/health`, `/api/auth/login` e `/api/p
 | POST | `/api/approvals/:id` | `{ "decision": "APPROVED" \| "REJECTED", "note"?: string }` |
 | POST | `/api/repositories` | conecta repositório do GitHub ou cria projeto novo (com comandos permitidos) |
 | PATCH/DELETE | `/api/repositories/:id` | atualiza comandos / remove (se nenhuma missão usa) |
+| GET | `/api/github/repos` | repositórios que o `GITHUB_TOKEN` enxerga (marca os já conectados); o token não sai do servidor |
+| GET | `/api/github/branches?owner=&repo=` | branches de um repositório, para escolher a base |
 | POST | `/api/deliveries/:id/decision` | `{ "action": "merge" \| "changes" \| "reject", "note"?, "acceptRisk"? }` |
 | POST | `/api/deliveries/:id/pull-request` | `{ "action": "open" \| "refresh" }` (abre o PR ou atualiza status e checks) |
 | GET | `/api/deliveries/:id/artifacts/zip\|patch` | download dos artefatos |

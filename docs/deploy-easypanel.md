@@ -61,7 +61,7 @@ WORKSPACE_EXEC_ENABLED=false
 ```
 
 - Use a Internal Connection URL do passo 2 e acrescente `?schema=public`.
-- `GITHUB_TOKEN` (opcional): token do GitHub usado **só no servidor** para criar a branch da missão, fazer os commits, abrir o pull request, ler os checks e mesclar depois da sua aprovação. Use um *fine-grained token* restrito aos repositórios da empresa, com permissão **Contents: read and write**, **Pull requests: read and write** e **Commit statuses / Checks: read**. Ele nunca vai para o navegador, nunca é gravado no banco e nunca aparece na interface. Sem ele, a entrega funciona localmente (diff, `.zip`, `.patch` e aprovação no AgentHub) e o PR aparece como indisponível, com o motivo.
+- `GITHUB_TOKEN` (opcional): token do GitHub usado **só no servidor** para criar a branch da missão, fazer os commits, abrir o pull request, ler os checks e mesclar depois da sua aprovação. Os repositórios que o token enxerga aparecem numa lista na tela **Repositórios**, mas o AgentHub só trabalha nos que você conectar ali. Use um *fine-grained token* (com *All repositories* ou só os repositórios escolhidos), com permissão **Contents: read and write**, **Pull requests: read and write** e **Commit statuses / Checks: read**. Ele nunca vai para o navegador, nunca é gravado no banco e nunca aparece na interface. Sem ele, a entrega funciona localmente (diff, `.zip`, `.patch` e aprovação no AgentHub) e o PR aparece como indisponível, com o motivo.
 - `WORKSPACE_ROOT`: pasta dos workspaces das missões. Na imagem já vale `/data/workspaces`; monte um volume nela (ver [Volumes](#volumes)).
 - `WORKSPACE_EXEC_ENABLED`: deixe `false` (padrão). Ver [Execução de testes e build](#execução-de-testes-e-build).
 - `RUN_SEED=true` **apenas no primeiro deploy** (ver passo 7).

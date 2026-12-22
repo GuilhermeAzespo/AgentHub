@@ -1,7 +1,8 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RadioCard } from "@/components/form/Choice";
+import { Select, type SelectOption } from "@/components/form/Select";
 
 const DEFAULT_COMMANDS = "npm run lint\nnpm test\nnpm run build";
 
@@ -18,17 +19,177 @@ const lines = (s: string) =>
     .map((l) => l.trim())
     .filter(Boolean);
 
+interface GhRepo {
+  owner: string;
+  name: string;
+  fullName: string;
+  defaultBranch: string;
+  private: boolean;
+  archived: boolean;
+  canPush: boolean;
+  description: string;
+  connected: boolean;
+}
+
+/** Lista com busca dos repositórios que o GITHUB_TOKEN enxerga, mais a escolha da branch base. */
+function GitHubRepoPicker({ reloadKey, onManual }: { reloadKey: number; onManual: () => void }) {
+  const [repos, setRepos] = useState<GhRepo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<GhRepo | null>(null);
+  const [branches, setBranches] = useState<string[] | null>(null);
+  const [branch, setBranch] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setRepos(null);
+    setError(null);
+    setSelected(null);
+    fetch("/api/github/repos")
+      .then((r) => r.json())
+      .then((d) => {
+        if (!alive) return;
+        if (d.error) setError(d.error);
+        setRepos(d.repos ?? []);
+      })
+      .catch(() => alive && (setError("Não foi possível listar os repositórios."), setRepos([])));
+    return () => {
+      alive = false;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    if (!selected) return;
+    let alive = true;
+    setBranches(null);
+    setBranch(selected.defaultBranch);
+    fetch(`/api/github/branches?owner=${encodeURIComponent(selected.owner)}&repo=${encodeURIComponent(selected.name)}`)
+      .then((r) => r.json())
+      .then((d) => alive && setBranches(d.branches?.length ? d.branches : [selected.defaultBranch]))
+      .catch(() => alive && setBranches([selected.defaultBranch]));
+    return () => {
+      alive = false;
+    };
+  }, [selected]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = (repos ?? []).filter((r) => !q || r.fullName.toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
+    // arquivados por último; o resto mantém a ordem do GitHub (atividade mais recente primeiro)
+    return [...list.filter((r) => !r.archived), ...list.filter((r) => r.archived)];
+  }, [repos, query]);
+
+  const branchOptions: SelectOption[] = (branches ?? []).map((b) => ({
+    value: b,
+    label: b,
+    description: b === selected?.defaultBranch ? "branch padrão" : undefined,
+  }));
+
+  return (
+    <div className="grid gap-3">
+      <div className="flex items-end justify-between gap-3">
+        <label className="label" htmlFor="repo-search">
+          Repositório no GitHub
+        </label>
+        <button type="button" className="text-xs text-cyan-300 hover:underline" onClick={onManual}>
+          Digitar manualmente
+        </button>
+      </div>
+      <input
+        id="repo-search"
+        className="input"
+        placeholder="Buscar por nome ou descrição…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        autoComplete="off"
+      />
+      <div className="max-h-72 overflow-auto rounded-xl border border-white/[0.06] bg-navy-950/40" role="listbox" aria-label="Repositórios do GitHub">
+        {repos === null ? (
+          <p className="p-4 text-sm text-slate-500">Carregando repositórios do GitHub…</p>
+        ) : error && repos.length === 0 ? (
+          <p className="p-4 text-sm text-rose-300">{error}</p>
+        ) : visible.length === 0 ? (
+          <p className="p-4 text-sm text-slate-500">{query ? "Nenhum repositório com esse nome." : "O token não enxerga nenhum repositório."}</p>
+        ) : (
+          visible.map((r) => {
+            const isSel = selected?.fullName === r.fullName;
+            return (
+              <button
+                key={r.fullName}
+                type="button"
+                role="option"
+                aria-selected={isSel}
+                disabled={r.connected}
+                onClick={() => setSelected(r)}
+                className={`flex w-full flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/[0.04] px-3 py-2.5 text-left last:border-b-0 transition ${
+                  isSel ? "bg-cyan-400/10" : r.connected ? "cursor-not-allowed opacity-50" : "hover:bg-white/[0.03]"
+                }`}
+              >
+                <span className="font-mono text-[13px]">
+                  <span className="text-slate-500">{r.owner}/</span>
+                  <span className={isSel ? "text-cyan-200" : "text-white"}>{r.name}</span>
+                </span>
+                {r.private && <Tag>privado</Tag>}
+                {r.archived && <Tag>arquivado</Tag>}
+                {!r.canPush && <Tag tone="amber">sem escrita</Tag>}
+                {r.connected && <Tag tone="cyan">já conectado</Tag>}
+                {r.description && <span className="w-full truncate text-xs text-slate-500">{r.description}</span>}
+              </button>
+            );
+          })
+        )}
+      </div>
+      {repos && repos.length > 0 && (
+        <p className="text-xs text-slate-500">
+          {repos.length} repositório(s) visíveis para o token{query ? ` · ${visible.length} na busca` : ""}.
+        </p>
+      )}
+
+      {selected && (
+        <div className="grid gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.04] p-3">
+          <div className="text-sm text-slate-300">
+            Selecionado: <code className="text-cyan-200">{selected.fullName}</code>
+            {!selected.canPush && <span className="ml-2 text-xs text-amber-300">o token não tem permissão de escrita aqui</span>}
+          </div>
+          <label className="label" id="branch-label">
+            Branch base
+          </label>
+          {branches === null ? (
+            <p className="text-xs text-slate-500">Carregando branches…</p>
+          ) : (
+            <Select options={branchOptions} value={branch} onChange={setBranch} aria-labelledby="branch-label" />
+          )}
+        </div>
+      )}
+      <input type="hidden" name="owner" value={selected?.owner ?? ""} />
+      <input type="hidden" name="repo" value={selected?.name ?? ""} />
+      <input type="hidden" name="defaultBranch" value={selected ? branch : ""} />
+    </div>
+  );
+}
+
+function Tag({ children, tone }: { children: React.ReactNode; tone?: "amber" | "cyan" }) {
+  const cls = tone === "amber" ? "border-amber-400/30 text-amber-300" : tone === "cyan" ? "border-cyan-400/30 text-cyan-300" : "border-white/10 text-slate-400";
+  return <span className={`rounded-full border px-1.5 py-px text-[10px] ${cls}`}>{children}</span>;
+}
+
 export function NewRepositoryForm({ githubReady }: { githubReady: boolean }) {
   const router = useRouter();
   const [kind, setKind] = useState<"GITHUB" | "NEW_PROJECT">(githubReady ? "GITHUB" : "NEW_PROJECT");
+  const [manual, setManual] = useState(!githubReady);
+  const [reloadKey, setReloadKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    if (kind === "GITHUB" && !String(f.get("repo") ?? "")) {
+      setMsg({ tone: "err", text: "Escolha um repositório na lista." });
+      return;
+    }
     setBusy(true);
     setMsg(null);
-    const f = new FormData(e.currentTarget);
     const commands = lines(String(f.get("commands") ?? ""));
     const body =
       kind === "GITHUB"
@@ -38,6 +199,7 @@ export function NewRepositoryForm({ githubReady }: { githubReady: boolean }) {
       const d = await send("/api/repositories", "POST", body);
       setMsg(d.warning ? { tone: "warn", text: d.warning } : { tone: "ok", text: "Repositório conectado." });
       (e.target as HTMLFormElement).reset();
+      setReloadKey((k) => k + 1); // atualiza a lista (o repositório passa a aparecer como "já conectado")
       router.refresh();
     } catch (err) {
       setMsg({ tone: "err", text: (err as Error).message });
@@ -69,8 +231,17 @@ export function NewRepositoryForm({ githubReady }: { githubReady: boolean }) {
           />
         </div>
       </fieldset>
-      {kind === "GITHUB" ? (
+      {kind === "GITHUB" && !manual ? (
+        <GitHubRepoPicker reloadKey={reloadKey} onManual={() => setManual(true)} />
+      ) : kind === "GITHUB" ? (
         <div className="grid gap-4 sm:grid-cols-3">
+          {githubReady && (
+            <div className="sm:col-span-3 -mb-2 flex justify-end">
+              <button type="button" className="text-xs text-cyan-300 hover:underline" onClick={() => setManual(false)}>
+                Escolher da lista do GitHub
+              </button>
+            </div>
+          )}
           <div className="grid gap-2">
             <label className="label" htmlFor="owner">Dono (owner)</label>
             <input id="owner" name="owner" required maxLength={39} className="input" placeholder="minha-empresa" />

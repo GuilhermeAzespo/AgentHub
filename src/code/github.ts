@@ -30,6 +30,18 @@ export const GITHUB_NOT_CONFIGURED =
 
 type Json = Record<string, unknown>;
 
+export interface GitHubRepoSummary {
+  owner: string;
+  name: string;
+  fullName: string;
+  defaultBranch: string;
+  private: boolean;
+  archived: boolean;
+  canPush: boolean;
+  description: string;
+  pushedAt: string | null;
+}
+
 export class GitHubClient {
   constructor(
     private readonly token: string,
@@ -84,6 +96,52 @@ export class GitHubClient {
       `/repos/${enc(owner)}/${enc(repo)}`,
     );
     return { fullName: r.full_name, defaultBranch: r.default_branch, private: r.private, url: r.html_url, canPush: r.permissions?.push ?? false };
+  }
+
+  /** Repositórios que o token enxerga (seus, de colaboração e das organizações), mais recentes primeiro. */
+  async listRepos(maxPages = 5): Promise<GitHubRepoSummary[]> {
+    const out: GitHubRepoSummary[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const batch = await this.req<
+        {
+          name: string;
+          full_name: string;
+          owner: { login: string };
+          default_branch: string;
+          private: boolean;
+          archived: boolean;
+          description: string | null;
+          pushed_at: string | null;
+          permissions?: { push?: boolean };
+        }[]
+      >("GET", `/user/repos?per_page=100&page=${page}&sort=pushed&affiliation=owner,collaborator,organization_member`);
+      for (const r of batch) {
+        out.push({
+          owner: r.owner.login,
+          name: r.name,
+          fullName: r.full_name,
+          defaultBranch: r.default_branch,
+          private: r.private,
+          archived: r.archived,
+          canPush: r.permissions?.push ?? false,
+          description: r.description ?? "",
+          pushedAt: r.pushed_at,
+        });
+      }
+      if (batch.length < 100) break;
+    }
+    return out;
+  }
+
+  /** Branches do repositório (até 300). */
+  async listBranches(owner: string, repo: string, maxPages = 3): Promise<string[]> {
+    const out: string[] = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const batch = await this.req<{ name: string }[]>("GET", `/repos/${enc(owner)}/${enc(repo)}/branches?per_page=100&page=${page}`);
+      out.push(...batch.map((b) => b.name));
+      if (batch.length < 100) break;
+    }
+    return out;
   }
 
   async getBranchSha(owner: string, repo: string, branch: string): Promise<string | null> {

@@ -2,7 +2,7 @@ import { mkdtempSync, promises as fs, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { checkPath, languageOf, sensitiveReason } from "@/code/paths";
 import { redact, scanText } from "@/code/secrets";
 import { buildPatch, diffLines, fileDiff, parseUnified, splitLines, splitPatch, toSplitRows } from "@/code/diff";
@@ -12,6 +12,7 @@ import { cleanEnv, isAllowed, kindOfCommand, parseAllowedCommand, runCommand } f
 import { WorkspaceFS } from "@/code/workspace";
 import { mockCodeOutput, scaffoldFiles } from "@/code/mock-code";
 import { previewEntryOf } from "@/code/delivery";
+import { GitHubClient } from "@/code/github";
 
 const tmpRoots: string[] = [];
 const tmp = (p: string) => {
@@ -291,4 +292,45 @@ describe("projeto da entrega simulada", () => {
     expect(build.status, build.output).toBe("PASSED");
     await expect(fs.stat(path.join(dir, "dist", "index.html"))).resolves.toBeTruthy();
   }, 60_000);
+});
+
+describe("lista de repositórios do GitHub", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const repo = (i: number) => ({
+    name: `r${i}`,
+    full_name: `org/r${i}`,
+    owner: { login: "org" },
+    default_branch: i % 2 ? "main" : "develop",
+    private: i % 3 === 0,
+    archived: false,
+    description: null,
+    pushed_at: null,
+    permissions: { push: i !== 1 },
+  });
+  it("pagina, mapeia permissões e manda o token só no cabeçalho", async () => {
+    const urls: string[] = [];
+    const auth: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        urls.push(url);
+        auth.push((init.headers as Record<string, string>).Authorization);
+        const page = Number(new URL(url).searchParams.get("page"));
+        const items = page === 1 ? Array.from({ length: 100 }, (_, i) => repo(i)) : [repo(100), repo(101)];
+        return new Response(JSON.stringify(items), { status: 200 });
+      }),
+    );
+    const list = await new GitHubClient("tok-123").listRepos();
+    expect(list).toHaveLength(102);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((u) => !u.includes("tok-123"))).toBe(true);
+    expect(auth.every((a) => a === "Bearer tok-123")).toBe(true);
+    expect(list[1]).toMatchObject({ owner: "org", name: "r1", fullName: "org/r1", defaultBranch: "main", canPush: false, description: "" });
+    expect(list[0].private).toBe(true);
+  });
+  it("erro do GitHub não vaza o token", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ message: "Bad credentials tok-123" }), { status: 401 })));
+    await expect(new GitHubClient("tok-123").listRepos()).rejects.toThrow(/401.*token inválido/);
+    await expect(new GitHubClient("tok-123").listRepos()).rejects.not.toThrow(/tok-123/);
+  });
 });
