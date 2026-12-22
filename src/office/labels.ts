@@ -7,6 +7,7 @@
 // Se nenhuma servir, fica a de menor área de colisão. Tudo em pixels de tela.
 import { iso, SCENE_H, SCENE_W, type RoomSlot } from "./geometry";
 import type { Visual } from "./state";
+import { seatOf as seatTile } from "./scene-config";
 
 export interface Rect {
   x: number;
@@ -33,10 +34,10 @@ export interface LabelPlacement {
   plaque: Rect;
 }
 
-/** Ponto onde o personagem se senta (mesma conta do renderer). */
+/** Ponto onde o personagem se senta (mesma conta do renderer), em px da cena. */
 export function seatOf(room: RoomSlot) {
-  const { x0, x1, y0 } = room.rect;
-  return iso((x0 + x1) / 2 + 0.9, y0 + 1.9, 0);
+  const s = seatTile(room);
+  return iso(s.x, s.y, 0);
 }
 
 /** Retângulo do sprite (12×18, base 3 px abaixo do assento) em pixels de tela. */
@@ -52,8 +53,8 @@ export function spriteRect(room: RoomSlot, scale: number): Rect {
  */
 export function deskRects(room: RoomSlot, scale: number): Rect[] {
   const { x0, x1, y0 } = room.rect;
-  const a0 = x0 + 0.9;
-  const a1 = x1 - 0.6;
+  const a0 = room.half ? x0 + 0.2 : x0 + 0.9;
+  const a1 = room.half ? x1 - 0.2 : x1 - 0.6;
   const n = 4;
   return Array.from({ length: n }, (_, i) => {
     const a = a0 + ((a1 - a0) * i) / n;

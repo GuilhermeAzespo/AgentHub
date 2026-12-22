@@ -78,6 +78,8 @@ enum ApprovalKind {
   BLOCKED
   /// Entrega de código: só o usuário aprova o merge.
   MERGE
+  /// Segurança: iniciar a correção de um achado crítico/alto de um teste regular.
+  SECURITY_FIX
 }
 
 enum ApprovalStatus {
@@ -156,6 +158,7 @@ model Agent {
   commits          Commit[]              @relation("CommitAuthor")
   testRuns         TestRun[]             @relation("TestRunAgent")
   codeReviews      CodeReview[]          @relation("CodeReviewer")
+  securityFindings SecurityFinding[]     @relation("FindingAssignee")
 
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
@@ -221,6 +224,8 @@ model Mission {
   events         Event[]
   /// Workspace de código (só em missões de desenvolvimento).
   workspace      MissionWorkspace?
+  securityScans    SecurityScan[]
+  securityFindings SecurityFinding[]
 
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -423,6 +428,10 @@ model Repository {
   /// Projeto de exemplo criado pelo modo simulação.
   isDemo        Boolean            @default(false)
   workspaces    MissionWorkspace[]
+  securityScans     SecurityScan[]
+  securityFindings  SecurityFinding[]
+  securitySchedules SecuritySchedule[]
+  securityTargets   SecurityTarget[]
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
@@ -450,6 +459,8 @@ model MissionWorkspace {
   /// Problemas de integração (GitHub indisponível etc.), exibidos na tela.
   remoteError  String?
   reviewRounds Int            @default(0)
+  /// rodadas do portão de segurança (varredura + Rex + Bia)
+  securityRounds Int          @default(0)
   isSimulated  Boolean        @default(false)
   decidedBy    String?
   decidedAt    DateTime?
@@ -461,6 +472,8 @@ model MissionWorkspace {
   testRuns     TestRun[]
   artifacts    Artifact[]
   reviews      CodeReview[]
+  securityScans    SecurityScan[]
+  securityFindings SecurityFinding[]
 
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
@@ -577,6 +590,207 @@ model CodeReview {
   createdAt     DateTime         @default(now())
 
   @@index([workspaceId, createdAt])
+}
+
+// ---------------------------------------------------------------
+// Segurança (Red Team / Blue Team)
+// ---------------------------------------------------------------
+
+enum SecurityScanKind {
+  /// portão da entrega (depois da revisão da Vera)
+  GATE
+  /// execução manual ("Rodar testes de segurança agora")
+  MANUAL
+  DAILY
+  WEEKLY
+  MONTHLY
+  /// checagem final antes de release/deploy
+  RELEASE
+}
+
+enum SecurityScanStatus {
+  RUNNING
+  /// sem achado crítico/alto aberto
+  PASSED
+  /// achado crítico/alto aberto: bloqueia merge, entrega e deploy
+  BLOCKED
+  /// a execução falhou (ferramenta, rede, timeout)
+  ERROR
+}
+
+enum Severity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  INFO
+}
+
+enum FindingStatus {
+  OPEN
+  IN_FIX
+  AWAITING_RETEST
+  FIXED
+  FALSE_POSITIVE
+  RISK_ACCEPTED
+}
+
+enum ScheduleFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+/// Uma execução de testes de segurança (ferramentas automáticas + Rex + Bia).
+model SecurityScan {
+  id           String             @id @default(cuid())
+  kind         SecurityScanKind
+  /// entrega | reteste | agendado | manual | release
+  trigger      String
+  status       SecurityScanStatus @default(RUNNING)
+  round        Int                @default(1)
+  repositoryId String?
+  repository   Repository?        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  workspaceId  String?
+  workspace    MissionWorkspace?  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  missionId    String?
+  mission      Mission?           @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  scheduleId   String?
+  /// o que foi testado (arquivos, alvo autorizado, escopo)
+  scope        String             @default("")
+  /// [{name, kind, status: ran|unavailable|error|skipped|simulated, findings, durationMs, note}]
+  tools        Json               @default("[]")
+  /// contagem por severidade dos achados abertos ao fim da execução
+  counts       Json               @default("{}")
+  summary      String             @default("")
+  /// parecer da Bia (Blue Team)
+  verdict      String?
+  log          String             @default("")
+  /// SBOM CycloneDX (JSON) gerado na varredura de dependências
+  sbom         Json?
+  costUsd      Float              @default(0)
+  isSimulated  Boolean            @default(false)
+  startedAt    DateTime           @default(now())
+  finishedAt   DateTime?
+  durationMs   Int                @default(0)
+  findings     SecurityFinding[]  @relation("FindingFirstScan")
+
+  @@index([repositoryId, startedAt])
+  @@index([workspaceId, startedAt])
+}
+
+/// Achado de segurança. Evidência sempre mascarada (nunca o segredo real).
+model SecurityFinding {
+  id                String           @id @default(cuid())
+  repositoryId      String?
+  repository        Repository?      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  workspaceId       String?
+  workspace         MissionWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  missionId         String?
+  mission           Mission?         @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  scanId            String
+  scan              SecurityScan     @relation("FindingFirstScan", fields: [scanId], references: [id], onDelete: Cascade)
+  lastSeenScanId    String?
+  /// mesma falha = mesma impressão digital (deduplicação e reteste)
+  fingerprint       String
+  /// ferramenta de origem (gitleaks, semgrep, agenthub-sast, rex...)
+  tool              String
+  ruleId            String
+  title             String
+  description       String
+  /// segredo | injeção | xss | dependência | container | configuração | autenticação | prompt injection ...
+  category          String
+  cwe               String?
+  cvss              Float?
+  severity          Severity
+  /// arquivo:linha ou requisição (mascarado)
+  location          String           @default("")
+  evidence          String           @default("")
+  impact            String           @default("")
+  recommendation    String           @default("")
+  status            FindingStatus    @default(OPEN)
+  /// a Bia já fez a triagem
+  triaged           Boolean          @default(false)
+  triageNote        String?
+  assigneeAgentId   String?
+  assigneeAgent     Agent?           @relation("FindingAssignee", fields: [assigneeAgentId], references: [id])
+  dueAt             DateTime?
+  fixTaskId         String?
+  retestCount       Int              @default(0)
+  riskAcceptedBy    String?
+  riskAcceptedAt    DateTime?
+  riskAcceptedUntil DateTime?
+  riskJustification String?
+  /// [{at, by, from, to, note}]
+  history           Json             @default("[]")
+  isSimulated       Boolean          @default(false)
+  fixedAt           DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@index([repositoryId, status])
+  @@index([workspaceId, status])
+  @@index([fingerprint])
+}
+
+/// Testes regulares por projeto (fuso America/Sao_Paulo).
+model SecuritySchedule {
+  id           String            @id @default(cuid())
+  repositoryId String
+  repository   Repository        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  frequency    ScheduleFrequency
+  enabled      Boolean           @default(true)
+  hour         Int               @default(3)
+  minute       Int               @default(0)
+  /// 0 = domingo (semanal)
+  weekday      Int?
+  /// dia do mês (mensal), 1–28
+  monthDay     Int?
+  nextRunAt    DateTime
+  lastRunAt    DateTime?
+  lastScanId   String?
+  lastStatus   SecurityScanStatus?
+  /// trava para não rodar duas vezes em réplicas diferentes
+  lockedUntil  DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([repositoryId, frequency])
+  @@index([enabled, nextRunAt])
+}
+
+/// Alvos autorizados para testes dinâmicos (DAST). Nada fora desta lista é testado.
+model SecurityTarget {
+  id           String      @id @default(cuid())
+  repositoryId String?
+  repository   Repository? @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  url          String
+  label        String      @default("")
+  enabled      Boolean     @default(true)
+  createdBy    String
+  createdAt    DateTime    @default(now())
+
+  @@unique([repositoryId, url])
+}
+
+/// Aviso para o usuário (sem repetir o mesmo aviso sem mudança: dedupeKey única).
+model SecurityAlert {
+  id             String    @id @default(cuid())
+  dedupeKey      String    @unique
+  /// NEW_FINDING | SCAN_FAILED | SCAN_BLOCKED | RISK_EXPIRED | DEPENDENCY_CRITICAL
+  kind           String
+  severity       Severity?
+  title          String
+  body           String
+  repositoryId   String?
+  findingId      String?
+  scanId         String?
+  missionId      String?
+  acknowledgedAt DateTime?
+  acknowledgedBy String?
+  createdAt      DateTime  @default(now())
+
+  @@index([acknowledgedAt])
 }
 
 // ---------------------------------------------------------------

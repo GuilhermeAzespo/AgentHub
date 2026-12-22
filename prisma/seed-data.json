@@ -6,7 +6,8 @@
     { "slug": "engenharia", "name": "Engenharia", "description": "Arquitetura, código e testes.", "color": "#818cf8", "order": 3 },
     { "slug": "dados", "name": "Dados", "description": "Análises, métricas, tabelas e relatórios.", "color": "#2dd4bf", "order": 4 },
     { "slug": "qualidade", "name": "Qualidade", "description": "Revisão de entregas, riscos e consistência.", "color": "#f472b6", "order": 5 },
-    { "slug": "operacoes", "name": "Operações", "description": "Execução de ações no mundo real via ferramentas autorizadas.", "color": "#fbbf24", "order": 6 }
+    { "slug": "operacoes", "name": "Operações", "description": "Execução de ações no mundo real via ferramentas autorizadas.", "color": "#fbbf24", "order": 6 },
+    { "slug": "seguranca", "name": "Segurança", "description": "Red Team e Blue Team: portão de segurança antes de cada entrega e testes regulares nos projetos.", "color": "#f87171", "order": 7 }
   ],
   "tools": [
     { "slug": "read_docs", "name": "Ler documentos e memória", "description": "Consulta documentos da missão e a memória corporativa.", "category": "conhecimento", "sensitive": false },
@@ -18,7 +19,8 @@
     { "slug": "publish_content", "name": "Publicar conteúdo", "description": "Publica conteúdo em canais públicos.", "category": "comunicacao", "sensitive": true },
     { "slug": "spend_money", "name": "Realizar pagamento", "description": "Gasta dinheiro (compras, assinaturas, anúncios).", "category": "financeiro", "sensitive": true },
     { "slug": "delete_data", "name": "Apagar dados", "description": "Remove dados de forma irreversível.", "category": "dados", "sensitive": true },
-    { "slug": "shell_exec", "name": "Executar comando no servidor", "description": "Roda comandos de sistema que podem ser destrutivos.", "category": "infraestrutura", "sensitive": true }
+    { "slug": "shell_exec", "name": "Executar comando no servidor", "description": "Roda comandos de sistema que podem ser destrutivos.", "category": "infraestrutura", "sensitive": true },
+    { "slug": "security_scan", "name": "Testes de segurança", "description": "Varreduras de segredos, código, dependências e configuração no workspace, e testes passivos só em alvos autorizados.", "category": "seguranca", "sensitive": false }
   ],
   "agents": [
     {
@@ -76,10 +78,27 @@
       "responsibilities": ["Executar ações autorizadas", "Pedir aprovação para ações sensíveis", "Registrar o que foi executado"],
       "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#fbbf24", "order": 6, "reportsTo": "atlas",
       "tools": ["read_docs", "send_message", "publish_content", "spend_money", "delete_data", "shell_exec"]
+    },
+    {
+      "slug": "rex", "name": "Rex", "role": "Red Team / Segurança ofensiva", "department": "seguranca",
+      "specialty": "Testes de invasão, provas de conceito seguras e evidências",
+      "description": "Pensa como atacante: tenta quebrar o que a equipe construiu, só em alvos autorizados, e registra cada achado com evidência, impacto e severidade. Não corrige código: encontra e prova.",
+      "responsibilities": ["Atacar a entrega em ambiente isolado", "Provar a falha sem destruir dados nem exfiltrar informação real", "Registrar evidência, impacto e severidade", "Retestar a mesma exploração depois da correção"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#f87171", "order": 7, "reportsTo": "atlas",
+      "tools": ["security_scan", "read_docs"]
+    },
+    {
+      "slug": "bia", "name": "Bia", "role": "Blue Team / Segurança defensiva", "department": "seguranca",
+      "specialty": "Triagem, correção, hardening e detecção",
+      "description": "Pensa como defesa: faz a triagem dos achados do Rex, define correção, prazo e hardening, cria testes de regressão de segurança e valida se a correção fechou a falha. Trabalha com o Kai no código e com o Otto na infraestrutura.",
+      "responsibilities": ["Confirmar ou descartar achados com justificativa", "Classificar severidade (CVSS/CWE)", "Definir correção, prazo e responsável", "Validar o reteste e emitir o parecer de segurança"],
+      "autonomy": "MEDIUM", "isOrchestrator": false, "isReviewer": false, "avatarColor": "#60a5fa", "order": 8, "reportsTo": "atlas",
+      "tools": ["security_scan", "read_docs", "write_memory"]
     }
   ],
   "memories": [
     { "key": "politica-aprovacao", "content": "Ações sensíveis ou irreversíveis (enviar mensagens, gastar dinheiro, apagar dados, publicar, comandos destrutivos) sempre exigem aprovação humana.", "tags": ["politica", "seguranca"] },
-    { "key": "politica-revisao", "content": "Toda entrega importante passa pela revisão da Vera (QA) antes de chegar ao usuário.", "tags": ["politica", "qualidade"] }
+    { "key": "politica-revisao", "content": "Toda entrega importante passa pela revisão da Vera (QA) antes de chegar ao usuário.", "tags": ["politica", "qualidade"] },
+    { "key": "politica-seguranca", "content": "Nenhuma entrega de código chega ao usuário sem o portão de segurança (Rex e Bia). Achado crítico ou alto aberto bloqueia merge, entrega e deploy, salvo aceite de risco registrado com justificativa e data de expiração. Só testamos alvos autorizados.", "tags": ["politica", "seguranca"] }
   ]
 }

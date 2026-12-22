@@ -215,6 +215,25 @@ export function mockCodeOutput(h: MockCodeInput): string {
 
 function fixOutput(h: MockCodeInput): string {
   const note = (h.reviewNotes ?? "ajustes pedidos").replace(/\s+/g, " ").slice(0, 160);
+  if (/\[seguran[çc]a\]/i.test(h.reviewNotes ?? "")) {
+    if (h.agentSlug === "otto") {
+      return report(
+        "chore(security): headers de segurança no preview",
+        [{ path: "docs/seguranca.md", content: "# Segurança\n\n- Preview servido com Content-Security-Policy, nosniff e frame-ancestors (configuração do servidor).\n" }],
+        [],
+        `Otto aplicou o hardening pedido pela Bia: ${note}`,
+      );
+    }
+    return report(
+      "fix(security): mensagem do formulário sem innerHTML (XSS) + teste de regressão",
+      [
+        { path: "src/main.js", content: mainJs(true) },
+        { path: "tests/security.test.mjs", content: securityTestMjs() },
+      ],
+      [],
+      `Kai corrigiu o achado de segurança e criou o teste de regressão pedido pela Bia: ${note}`,
+    );
+  }
   return report(
     "fix: ajustes pedidos na revisão",
     [
@@ -304,7 +323,18 @@ button:focus-visible, input:focus-visible { outline: ${fixed ? 3 : 2}px solid va
 `;
 }
 
-function mainJs(): string {
+/**
+ * Script da página. A 1ª versão (simulação) mostra o e-mail com innerHTML — um XSS
+ * de verdade, que a análise estática e o Rex encontram no portão de segurança; a
+ * correção do Kai troca por textContent (secure = true).
+ */
+export function mainJs(secure = false): string {
+  const ok = secure
+    ? `    msg.textContent = "Pronto, ";
+    const strong = document.createElement("strong");
+    strong.textContent = r.email;
+    msg.append(strong, "! Você receberá um aviso no lançamento.");`
+    : "    msg.innerHTML = `Pronto, <strong>${r.email}</strong>! Você receberá um aviso no lançamento.`;";
   return `import { validarEmail } from "./validate.mjs";
 
 const form = document.getElementById("interesse");
@@ -314,9 +344,31 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   const email = new FormData(form).get("email");
   const r = validarEmail(String(email ?? ""));
-  msg.textContent = r.ok ? "Pronto! Você receberá um aviso no lançamento." : r.erro;
+  if (r.ok) {
+${ok}
+  } else {
+    msg.textContent = r.erro;
+  }
   msg.className = r.ok ? "ok" : "erro";
   if (r.ok) form.reset();
+});
+`;
+}
+
+function securityTestMjs(): string {
+  return `// Regressão de segurança (pedida pela Bia): a mensagem nunca interpreta HTML do usuário.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const src = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+
+test("mensagem do formulário não usa innerHTML", () => {
+  assert.equal(/innerHTML\\s*=/.test(src), false);
+});
+
+test("e-mail do usuário é inserido como texto", () => {
+  assert.match(src, /strong\\.textContent = r\\.email/);
 });
 `;
 }

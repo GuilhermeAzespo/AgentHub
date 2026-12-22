@@ -31,6 +31,10 @@ export const PERSONALITY: Record<string, Personality> = {
   vera: { weights: { board: 3, patrol: 2.5, coffee: 1.5, talk: 1, window: 0.4 }, sit: [10, 26], chain: 0.3, patrolStops: [2, 2] },
   // Operações: jardim, plantas, café, equipamentos.
   otto: { weights: { plants: 4, equipment: 3, view: 2.5, coffee: 2.5, bench: 2, talk: 0.8 }, sit: [8, 22], chain: 0.4 },
+  // Red Team: quadro de ameaças e café (de preferência os dois seguidos).
+  rex: { weights: { board: 4, coffee: 3.5, talk: 1, window: 0.6, stretch: 0.6 }, sit: [8, 22], chain: 0.4 },
+  // Blue Team: painel de monitoramento e janela.
+  bia: { weights: { board: 4, window: 3.5, coffee: 1.2, talk: 1, plants: 0.5 }, sit: [9, 24], chain: 0.3 },
 };
 
 /** Agentes novos: pega a personalidade do departamento, ou esta. */
@@ -47,6 +51,7 @@ const BY_DEPARTMENT: Record<string, string> = {
   dados: "mia",
   qualidade: "vera",
   operacoes: "otto",
+  seguranca: "rex",
 };
 
 export function personalityFor(slug: string, departmentSlug: string, isOrchestrator: boolean): Personality {

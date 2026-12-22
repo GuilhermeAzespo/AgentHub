@@ -35,7 +35,7 @@ export function OfficeScene({
   // Layout das salas e aparência só mudam se a equipe mudar.
   const teamKey = snapshot.agents.map((a) => `${a.id}:${a.slug}:${a.department.slug}:${a.color}:${a.isOrchestrator}`).join("|");
   const layout = useMemo(
-    () => assignRooms(snapshot.agents.map((a) => ({ id: a.id, isOrchestrator: a.isOrchestrator, departmentSlug: a.department.slug }))),
+    () => assignRooms(snapshot.agents.map((a) => ({ id: a.id, slug: a.slug, isOrchestrator: a.isOrchestrator, departmentSlug: a.department.slug }))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [teamKey],
   );

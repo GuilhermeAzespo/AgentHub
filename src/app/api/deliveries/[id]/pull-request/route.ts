@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isResponse, requireApiUser } from "@/auth/guard";
 import { getCodeDelivery } from "@/lib/runtime";
+import { deliverySecurityBlock } from "@/security/delivery-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Ação inválida" }, { status: 400 });
+  if (parsed.data.action === "open") {
+    const blocked = await deliverySecurityBlock(id);
+    if (blocked) return NextResponse.json({ error: blocked }, { status: 423 });
+  }
   try {
     const d = getCodeDelivery();
     const pr = parsed.data.action === "open" ? await d.openPullRequest(id) : await d.refreshPullRequest(id);

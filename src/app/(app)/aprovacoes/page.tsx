@@ -3,17 +3,41 @@ import { getApprovals } from "@/lib/queries";
 import { ApprovalActions } from "@/components/Actions";
 import { Avatar, Badge, Card, Empty, PageHeader, SectionTitle, dateTime } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel } from "@/domain/labels";
+import { openSecurityAlerts } from "@/security/queries";
+import { AckAlert } from "@/components/security/SecurityActions";
 
 export const dynamic = "force-dynamic";
 
 export default async function ApprovalsPage() {
-  const { pending, decided } = await getApprovals();
+  const [{ pending, decided }, alerts] = await Promise.all([getApprovals(), openSecurityAlerts(10)]);
   return (
     <>
       <PageHeader
         title="Aprovações"
-        subtitle="Ações sensíveis, planos, estouros de orçamento, missões travadas e entregas de código esperam sua decisão aqui. Nada sensível é executado nem mesclado sem aprovação."
+        subtitle="Ações sensíveis, planos, estouros de orçamento, missões travadas, entregas de código e correções de segurança esperam sua decisão aqui. Nada sensível é executado nem mesclado sem aprovação."
       />
+      {alerts.length > 0 && (
+        <Card className="mb-6 border-rose-400/30 bg-rose-500/[0.04]">
+          <SectionTitle action={<Link href="/seguranca" className="text-xs text-cyan-300 hover:underline">Abrir painel de Segurança →</Link>}>
+            Atenção: avisos de segurança ({alerts.length})
+          </SectionTitle>
+          <ul className="grid gap-2">
+            {alerts.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <span className="min-w-0 flex-1">
+                  <span className="text-slate-100">{a.title}</span> <span className="text-xs text-slate-400">— {a.body}</span>
+                </span>
+                {a.findingId && (
+                  <Link className="text-xs text-cyan-300 hover:underline" href={`/seguranca/achados/${a.findingId}`}>
+                    ver achado
+                  </Link>
+                )}
+                <AckAlert id={a.id} />
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       {pending.length === 0 ? (
         <Empty>Nenhuma aprovação pendente.</Empty>
       ) : (

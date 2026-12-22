@@ -34,7 +34,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           </p>
           <ul className="mt-6 hidden gap-3 text-sm text-slate-300 sm:grid">
             {[
-              ["7 agentes especializados", "cada um com cargo, sala e ferramentas próprias"],
+              ["9 agentes especializados", "cada um com cargo, sala e ferramentas próprias"],
               ["Aprovação humana", "nada sensível acontece sem você"],
               ["Tudo registrado", "quem fez o quê, quando e quanto custou"],
             ].map(([t, d]) => (

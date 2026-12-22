@@ -1,0 +1,648 @@
+// Segurança sobre Prisma: varreduras, achados (deduplicados por impressão
+// digital), reteste, triagem da Bia, portão da entrega, aceite de risco com
+// expiração, agendas, alvos autorizados e alertas sem repetição.
+// SOMENTE NO SERVIDOR.
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import type { Prisma, PrismaClient, SecurityFinding, SecurityScan } from "@prisma/client";
+import type { PrismaCodeDelivery } from "@/code/delivery";
+import { workspaceRoot } from "@/code/workspace";
+import type { GateItem, RedTeamResult, TriageResult } from "./ai";
+import { collectFindings } from "./collect";
+import type { GateStart, GateVerdict, SecurityPort } from "./port";
+import { DEFAULT_SCHEDULES, nextRunAt, type ScheduleSpec } from "./schedule";
+import { EXTERNAL_TOOLS, hasTool } from "./scanners/external";
+import { findingFingerprint } from "./fingerprint";
+import {
+  countBySeverity,
+  effectiveStatus,
+  isActive,
+  isBlocking,
+  isBlockingSeverity,
+  maskEvidence,
+  MAX_RISK_DAYS,
+  MAX_SECURITY_ROUNDS,
+  SEVERITY_LABEL,
+  SEVERITY_RANK,
+  STATUS_LABEL,
+  type FindingStatus,
+  type RawFinding,
+  type ScanKind,
+  type Severity,
+  type ToolRun,
+} from "./types";
+
+type HistoryEntry = { at: string; by: string; from?: string; to?: string; note: string };
+type Scope = { workspaceId: string } | { repositoryId: string | null; workspaceId: null };
+
+const hist = (f: { history: Prisma.JsonValue }) => (Array.isArray(f.history) ? (f.history as HistoryEntry[]) : []);
+const addHist = (f: { history: Prisma.JsonValue; status: string }, by: string, note: string, to?: string): Prisma.InputJsonValue =>
+  [...hist(f), { at: new Date().toISOString(), by, from: f.status, ...(to ? { to } : {}), note }].slice(-50) as unknown as Prisma.InputJsonValue;
+const KIND_PT: Record<string, string> = { GATE: "portão", MANUAL: "manual", DAILY: "diário", WEEKLY: "semanal", MONTHLY: "mensal", RELEASE: "release" };
+const toolsOf = (s: { tools: Prisma.JsonValue }) => (Array.isArray(s.tools) ? (s.tools as unknown as ToolRun[]) : []);
+const scopeOf = (s: { workspaceId: string | null; repositoryId: string | null }): Scope => (s.workspaceId ? { workspaceId: s.workspaceId } : { repositoryId: s.repositoryId, workspaceId: null });
+
+export function gateItem(f: SecurityFinding): GateItem {
+  return { id: f.id, title: f.title, severity: f.severity, category: f.category, cwe: f.cwe, location: f.location, evidence: f.evidence, tool: f.tool, description: f.description, assigneeId: f.assigneeAgentId };
+}
+
+export class PrismaSecurity implements SecurityPort {
+  constructor(
+    private readonly db: PrismaClient,
+    private readonly code: PrismaCodeDelivery,
+  ) {}
+
+  // ==================================================================
+  // Varredura (comum a portão, manual e agendada)
+  // ==================================================================
+
+  async createScan(p: { kind: ScanKind; trigger: string; round?: number; repositoryId: string | null; workspaceId?: string | null; missionId?: string | null; scheduleId?: string | null; isSimulated: boolean }) {
+    return this.db.securityScan.create({
+      data: {
+        kind: p.kind,
+        trigger: p.trigger,
+        round: p.round ?? 1,
+        repositoryId: p.repositoryId,
+        workspaceId: p.workspaceId ?? null,
+        missionId: p.missionId ?? null,
+        scheduleId: p.scheduleId ?? null,
+        isSimulated: p.isSimulated,
+      },
+    });
+  }
+
+  /** Roda as ferramentas automáticas da varredura e registra os achados. */
+  async runAutomated(scanId: string): Promise<{ patch: string; files: string[]; targets: string[]; projectName: string }> {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId }, include: { repository: true, workspace: true } });
+    const workDir = path.join(workspaceRoot(), "security", scan.id);
+    await fs.mkdir(workDir, { recursive: true });
+    try {
+      const external = !scan.isSimulated && (await Promise.all(EXTERNAL_TOOLS.map((t) => hasTool(t.name)))).some(Boolean);
+      let files: { path: string; content: string }[] = [];
+      let dir: string | null = null;
+      let scope = "";
+      let patch = "";
+      let projectName = scan.repository?.name ?? "projeto";
+      if (scan.missionId && scan.workspaceId) {
+        const src = await this.code.securitySources(scan.missionId, external);
+        ({ files, dir, scope, patch } = src);
+      } else if (scan.repositoryId) {
+        const src = await this.code.repositorySources(scan.repositoryId, workDir);
+        ({ files, dir, scope } = src);
+        projectName = src.name;
+      }
+      const targets = scan.repositoryId
+        ? (await this.db.securityTarget.findMany({ where: { repositoryId: scan.repositoryId, enabled: true }, orderBy: { createdAt: "asc" } })).map((t) => t.url)
+        : [];
+      const out = await collectFindings({ kind: scan.kind, projectName, files, dir, workDir, targets, simulate: scan.isSimulated });
+      const ran = new Set(out.tools.filter((t) => t.status === "ran" || t.status === "simulated").map((t) => t.name));
+      const seen = await this.upsertFindings(scan, out.findings);
+      await this.closeUnseen(scan, seen, ran);
+      await this.db.securityScan.update({
+        where: { id: scan.id },
+        data: {
+          scope: [scope, out.scope && targets.length ? `Alvos: ${targets.join(", ")}` : ""].filter(Boolean).join(" "),
+          tools: out.tools as unknown as Prisma.InputJsonValue,
+          log: out.log.join("\n").slice(0, 100_000),
+          sbom: (out.sbom ?? undefined) as Prisma.InputJsonValue | undefined,
+        },
+      });
+      return { patch, files: files.map((f) => f.path), targets, projectName };
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  /** Cria ou atualiza achados pela impressão digital. Devolve as impressões vistas nesta varredura. */
+  private async upsertFindings(scan: SecurityScan, raws: RawFinding[]): Promise<Set<string>> {
+    const scope = scopeOf(scan);
+    const existing = await this.db.securityFinding.findMany({ where: scope, orderBy: { createdAt: "asc" } });
+    const byFp = new Map(existing.map((f) => [f.fingerprint, f]));
+    const seen = new Set<string>();
+    for (const raw of raws) {
+      const fp = findingFingerprint(raw);
+      if (seen.has(fp)) continue;
+      seen.add(fp);
+      const ex = byFp.get(fp);
+      if (!ex) {
+        const created = await this.db.securityFinding.create({
+          data: {
+            ...scope,
+            repositoryId: scan.repositoryId,
+            missionId: scan.missionId,
+            scanId: scan.id,
+            lastSeenScanId: scan.id,
+            fingerprint: fp,
+            tool: raw.tool,
+            ruleId: raw.ruleId.slice(0, 200),
+            title: raw.title.slice(0, 200),
+            description: raw.description.slice(0, 4000),
+            category: raw.category.slice(0, 80),
+            cwe: raw.cwe ?? null,
+            cvss: raw.cvss ?? null,
+            severity: raw.severity,
+            location: raw.location.slice(0, 300),
+            evidence: maskEvidence(raw.evidence),
+            impact: (raw.impact ?? "").slice(0, 2000),
+            recommendation: (raw.recommendation ?? "").slice(0, 2000),
+            isSimulated: scan.isSimulated,
+            history: [{ at: new Date().toISOString(), by: raw.tool, to: "OPEN", note: `Encontrado (${scan.kind === "GATE" ? `portão, rodada ${scan.round}` : scan.trigger}).` }] as unknown as Prisma.InputJsonValue,
+          },
+        });
+        byFp.set(fp, created);
+        continue;
+      }
+      const st = effectiveStatus(ex);
+      const data: Prisma.SecurityFindingUpdateInput = { lastSeenScanId: scan.id };
+      if (st === "FIXED") {
+        Object.assign(data, { status: "OPEN", triaged: false, fixedAt: null, history: addHist(ex, raw.tool, "Reapareceu depois de corrigido.", "OPEN") });
+      } else if (st === "AWAITING_RETEST") {
+        Object.assign(data, { status: "OPEN", retestCount: ex.retestCount + 1, history: addHist(ex, raw.tool, "Reteste: a ferramenta ainda encontra a falha.", "OPEN") });
+      } else if (st === "OPEN" && ex.status === "RISK_ACCEPTED") {
+        Object.assign(data, { status: "OPEN", history: addHist(ex, "AgentHub", "Aceite de risco vencido: a pendência voltou.", "OPEN") });
+      }
+      await this.db.securityFinding.update({ where: { id: ex.id }, data });
+    }
+    return seen;
+  }
+
+  /** Achado de ferramenta que rodou e não o encontrou mais = corrigido (reteste aprovado). */
+  private async closeUnseen(scan: SecurityScan, seen: Set<string>, ran: Set<string>) {
+    const scope = scopeOf(scan);
+    const active = await this.db.securityFinding.findMany({ where: { ...scope, status: { in: ["OPEN", "IN_FIX", "AWAITING_RETEST"] }, tool: { not: "rex" } } });
+    for (const f of active) {
+      if (!ran.has(f.tool) || seen.has(f.fingerprint)) continue;
+      await this.db.securityFinding.update({
+        where: { id: f.id },
+        data: {
+          status: "FIXED",
+          fixedAt: new Date(),
+          retestCount: f.retestCount + 1,
+          history: addHist(f, f.tool, `Reteste aprovado: ${f.tool} rodou de novo e não encontrou mais a falha.`, "FIXED"),
+        },
+      });
+    }
+  }
+
+  /**
+   * Execução manual/release/mensal: tudo que o Rex provou e ainda está ativo
+   * (aberto, em correção ou com aceite de risco vencido) entra no reteste dele.
+   * Aceite de risco vigente fica como está.
+   */
+  async queueRexRetest(scanId: string) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    const now = new Date();
+    const list = await this.db.securityFinding.findMany({ where: { ...scopeOf(scan), tool: "rex", status: { in: ["OPEN", "IN_FIX", "RISK_ACCEPTED"] } } });
+    const due = list.filter((f) => effectiveStatus(f, now) !== "RISK_ACCEPTED");
+    for (const f of due) {
+      await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "AWAITING_RETEST", history: addHist(f, "Rex", "Vai refazer a exploração nesta execução.", "AWAITING_RETEST") } });
+    }
+    return due.length;
+  }
+
+  async recordRedTeam(p: { scanId: string; result: RedTeamResult | null; note?: string; rexId: string | null }) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: p.scanId } });
+    const scope = scopeOf(scan);
+    const tools = toolsOf(scan);
+    if (!p.result) {
+      const pending = await this.db.securityFinding.findMany({ where: { ...scope, tool: "rex", status: "AWAITING_RETEST" } });
+      for (const f of pending) await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "OPEN", history: addHist(f, "Rex", "Reteste não concluído; continua aberto.", "OPEN") } });
+      tools.push({ name: "Rex (red team)", kind: "red team (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
+      await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.note ?? "não concluiu"}`.trim() } });
+      return;
+    }
+    const raws: RawFinding[] = p.result.findings.map((f) => ({
+      tool: "rex",
+      ruleId: "rex",
+      title: f.title,
+      description: [f.impact, f.poc ? `Prova de conceito (segura): ${f.poc}` : ""].filter(Boolean).join("\n\n"),
+      category: f.category.toLowerCase(),
+      severity: f.severity,
+      cwe: f.cwe ?? null,
+      location: f.location,
+      evidence: [f.evidence, f.poc ? `PoC: ${f.poc}` : ""].filter(Boolean).join("\n"),
+      impact: f.impact,
+      recommendation: f.recommendation,
+      fpKey: f.title,
+    }));
+    await this.upsertFindings(scan, raws);
+    const rexFindings = await this.db.securityFinding.findMany({ where: { ...scope, tool: "rex", status: "AWAITING_RETEST" } });
+    for (const f of rexFindings) {
+      const r = p.result.retest.find((x) => x.id === f.id);
+      if (!r) {
+        await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "OPEN", history: addHist(f, "Rex", "Não foi retestado nesta rodada; continua aberto.", "OPEN") } });
+      } else if (r.reproduced) {
+        await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "OPEN", retestCount: f.retestCount + 1, history: addHist(f, "Rex", `Reteste: ainda reproduz. ${r.note}`.trim(), "OPEN") } });
+      } else {
+        await this.db.securityFinding.update({
+          where: { id: f.id },
+          data: { status: "FIXED", fixedAt: new Date(), retestCount: f.retestCount + 1, history: addHist(f, "Rex", `Reteste aprovado: a mesma exploração não funciona mais. ${r.note}`.trim(), "FIXED") },
+        });
+      }
+    }
+    tools.push({
+      name: "Rex (red team)",
+      kind: "red team (IA)",
+      status: scan.isSimulated ? "simulated" : "ran",
+      findings: p.result.findings.length,
+      durationMs: 0,
+      note: `${p.result.findings.length} achado(s) novo(s), ${p.result.retest.length} retestado(s)`,
+      external: false,
+    });
+    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.result.summary}`.trim() } });
+  }
+
+  async untriaged(scanId: string): Promise<GateItem[]> {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    const list = await this.db.securityFinding.findMany({ where: { ...scopeOf(scan), triaged: false, status: "OPEN" }, orderBy: { createdAt: "asc" } });
+    return list.map(gateItem);
+  }
+
+  async applyTriage(p: { scanId: string; result: TriageResult | null; note?: string; biaId: string | null; owners: Record<"kai" | "otto", string | null> }) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: p.scanId } });
+    const tools = toolsOf(scan);
+    if (!p.result) {
+      tools.push({ name: "Bia (triagem)", kind: "triagem (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
+      await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, verdict: `Triagem não concluída: ${p.note ?? "erro"}. Achados sem triagem contam como abertos.` } });
+      return;
+    }
+    const scope = scopeOf(scan);
+    let fp = 0;
+    for (const d of p.result.decisions) {
+      const f = await this.db.securityFinding.findFirst({ where: { id: d.id, ...scope } });
+      if (!f) continue;
+      if (d.verdict === "false_positive") {
+        fp++;
+        await this.db.securityFinding.update({
+          where: { id: f.id },
+          data: { status: "FALSE_POSITIVE", triaged: true, triageNote: d.justification.slice(0, 2000), history: addHist(f, "Bia", `Falso positivo: ${d.justification}`, "FALSE_POSITIVE") },
+        });
+        continue;
+      }
+      await this.db.securityFinding.update({
+        where: { id: f.id },
+        data: {
+          severity: d.severity,
+          cwe: d.cwe ?? f.cwe,
+          triaged: true,
+          triageNote: d.justification.slice(0, 2000),
+          recommendation: (d.recommendation || f.recommendation).slice(0, 2000),
+          assigneeAgentId: p.owners[d.owner] ?? null,
+          dueAt: new Date(Date.now() + d.dueDays * 86_400_000),
+          history: addHist(f, "Bia", `Confirmado como ${SEVERITY_LABEL[d.severity]}${d.severity !== f.severity ? ` (era ${SEVERITY_LABEL[f.severity]})` : ""}. ${d.justification}`),
+        },
+      });
+    }
+    tools.push({ name: "Bia (triagem)", kind: "triagem (IA)", status: scan.isSimulated ? "simulated" : "ran", findings: p.result.decisions.length, durationMs: 0, note: `${p.result.decisions.length - fp} confirmado(s), ${fp} falso(s) positivo(s)`, external: false });
+    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, verdict: p.result.summary.slice(0, 4000) } });
+  }
+
+  /** Fecha a varredura: status, contagens, resumo e alertas. */
+  async finishScan(scanId: string): Promise<GateVerdict> {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    const v = await this.verdictFor(scopeOf(scan), scan);
+    const all = await this.db.securityFinding.findMany({ where: scopeOf(scan) });
+    const active = all.filter((f) => isActive(f));
+    const finishedAt = new Date();
+    await this.db.securityScan.update({
+      where: { id: scan.id },
+      data: {
+        status: v.blocking.length ? "BLOCKED" : "PASSED",
+        finishedAt,
+        durationMs: finishedAt.getTime() - scan.startedAt.getTime(),
+        counts: countBySeverity(active) as unknown as Prisma.InputJsonValue,
+        summary: v.summary.slice(0, 8000),
+      },
+    });
+    // Alertas: crítico/alto confirmado (ou sem triagem) aberto, uma vez por achado+severidade+status.
+    for (const f of all.filter((x) => isBlocking(x))) {
+      await this.alert({
+        dedupeKey: `finding:${f.id}:${f.severity}:${effectiveStatus(f)}`,
+        kind: "NEW_FINDING",
+        severity: f.severity,
+        title: `${SEVERITY_LABEL[f.severity]}: ${f.title}`,
+        body: `${f.location} — ${f.recommendation || f.description}`.slice(0, 600),
+        repositoryId: f.repositoryId,
+        findingId: f.id,
+        scanId: scan.id,
+        missionId: f.missionId,
+      });
+    }
+    if (scan.kind !== "GATE" && scan.kind !== "MANUAL" && v.blocking.length) {
+      await this.alert({
+        dedupeKey: `scan-blocked:${scan.repositoryId}:${scan.kind}:${v.blocking.map((b) => b.id).sort().join(",")}`,
+        kind: "SCAN_BLOCKED",
+        severity: v.blocking[0].severity,
+        title: `Teste regular (${KIND_PT[scan.kind] ?? scan.kind.toLowerCase()}) com ${v.blocking.length} achado(s) crítico/alto`,
+        body: v.blocking.map((b) => `• ${b.title}`).join("\n").slice(0, 600),
+        repositoryId: scan.repositoryId,
+        scanId: scan.id,
+      });
+    }
+    return { ...v, scanId: scan.id };
+  }
+
+  async failScan(scanId: string, error: string) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    const finishedAt = new Date();
+    await this.db.securityScan.update({
+      where: { id: scanId },
+      data: { status: "ERROR", finishedAt, durationMs: finishedAt.getTime() - scan.startedAt.getTime(), summary: `A execução falhou: ${maskEvidence(error)}`, log: `${scan.log}\n[erro] ${maskEvidence(error)}`.trim() },
+    });
+    await this.alert({
+      dedupeKey: `scan-failed:${scan.repositoryId ?? scan.workspaceId}:${scan.kind}:${new Date().toISOString().slice(0, 10)}`,
+      kind: "SCAN_FAILED",
+      severity: null,
+      title: `Teste de segurança falhou (${KIND_PT[scan.kind] ?? scan.kind.toLowerCase()})`,
+      body: maskEvidence(error).slice(0, 600),
+      repositoryId: scan.repositoryId,
+      scanId,
+      missionId: scan.missionId,
+    });
+  }
+
+  private async verdictFor(scope: Scope, scan?: SecurityScan | null): Promise<Omit<GateVerdict, "scanId">> {
+    const all = await this.db.securityFinding.findMany({ where: scope, orderBy: [{ severity: "asc" }, { createdAt: "asc" }] });
+    const now = new Date();
+    const sortSev = (a: SecurityFinding, b: SecurityFinding) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
+    const blocking = all.filter((f) => isBlocking(f, now)).sort(sortSev);
+    const scheduled = all.filter((f) => isActive(f, now) && !isBlockingSeverity(f.severity)).sort(sortSev);
+    const fixed = all.filter((f) => f.status === "FIXED").length;
+    const fps = all.filter((f) => f.status === "FALSE_POSITIVE").length;
+    const accepted = all.filter((f) => effectiveStatus(f, now) === "RISK_ACCEPTED").length;
+    const tools = scan ? toolsOf(scan) : [];
+    const ranTools = tools.filter((t) => t.status === "ran" || t.status === "simulated").map((t) => `${t.name}${t.status === "simulated" ? "" : ""}`);
+    const missing = tools.filter((t) => t.status === "unavailable").map((t) => t.name);
+    const lines = [
+      blocking.length
+        ? `⛔ ${blocking.length} achado(s) crítico/alto aberto(s): merge, entrega e deploy BLOQUEADOS até correção + reteste ou aceite de risco registrado.`
+        : "✅ Nenhum achado crítico/alto aberto: o portão de segurança liberou a entrega.",
+      ...blocking.map((f) => `- [${SEVERITY_LABEL[f.severity]}] ${f.title} — ${f.location}${f.status === "IN_FIX" ? " (em correção)" : ""}`),
+      scheduled.length ? `Agendados (médio/baixo, seguem com tarefa e prazo): ${scheduled.length}` : "",
+      ...scheduled.slice(0, 8).map((f) => `- [${SEVERITY_LABEL[f.severity]}] ${f.title}${f.dueAt ? ` — prazo ${f.dueAt.toISOString().slice(0, 10)}` : ""}`),
+      `Corrigidos com reteste: ${fixed} · Falsos positivos (justificados pela Bia): ${fps} · Riscos aceitos vigentes: ${accepted}`,
+      ranTools.length ? `Ferramentas que rodaram: ${ranTools.join(", ")}` : "",
+      missing.length ? `Indisponíveis neste servidor (não testado por elas): ${missing.join(", ")}` : "",
+      scan?.verdict ? `Parecer da Bia: ${scan.verdict}` : "",
+      scan?.isSimulated ? "_Resultado em modo simulação._" : "",
+    ];
+    return { blocking: blocking.map(gateItem), scheduled: scheduled.map(gateItem), fixed, falsePositives: fps, accepted, summary: lines.filter(Boolean).join("\n") };
+  }
+
+  // ==================================================================
+  // Portão da entrega (porta do orquestrador)
+  // ==================================================================
+
+  async startGate(p: { missionId: string; simulate: boolean; rexId: string | null }): Promise<GateStart | null> {
+    const ws = await this.db.missionWorkspace.findUnique({ where: { missionId: p.missionId } });
+    if (!ws) return null;
+    const round = ws.securityRounds + 1;
+    await this.db.missionWorkspace.update({ where: { id: ws.id }, data: { securityRounds: round } });
+    // As tarefas de correção terminaram: o que estava em correção vai para reteste.
+    const inFix = await this.db.securityFinding.findMany({ where: { workspaceId: ws.id, status: "IN_FIX" } });
+    for (const f of inFix) {
+      await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "AWAITING_RETEST", history: addHist(f, "AgentHub", "Correção entregue; aguardando reteste.", "AWAITING_RETEST") } });
+    }
+    const scan = await this.createScan({
+      kind: "GATE",
+      trigger: round > 1 ? "reteste" : "entrega",
+      round,
+      repositoryId: ws.repositoryId,
+      workspaceId: ws.id,
+      missionId: p.missionId,
+      isSimulated: p.simulate || ws.isSimulated,
+    });
+    let material: Awaited<ReturnType<PrismaSecurity["runAutomated"]>>;
+    try {
+      material = await this.runAutomated(scan.id);
+    } catch (e) {
+      await this.failScan(scan.id, (e as Error).message);
+      throw e;
+    }
+    const seenNow = await this.db.securityFinding.findMany({ where: { workspaceId: ws.id, lastSeenScanId: scan.id, tool: { not: "rex" } } });
+    const toolReport = seenNow
+      .filter((f) => effectiveStatus(f) !== "FALSE_POSITIVE")
+      .map((f) => `- [${f.severity}] (${f.tool}) ${f.title} @ ${f.location} — ${f.evidence}`)
+      .join("\n");
+    const retest = await this.db.securityFinding.findMany({ where: { workspaceId: ws.id, tool: "rex", status: "AWAITING_RETEST" } });
+    return {
+      scanId: scan.id,
+      round,
+      autoFix: round <= MAX_SECURITY_ROUNDS,
+      toolReport,
+      retest: retest.map(gateItem),
+      patch: material.patch,
+      files: material.files,
+      target: material.targets[0] ?? null,
+      simulated: scan.isSimulated,
+    };
+  }
+
+  finishGate(scanId: string) {
+    return this.finishScan(scanId);
+  }
+
+  async markInFix(findingIds: string[], taskId: string) {
+    for (const id of findingIds) {
+      const f = await this.db.securityFinding.findUnique({ where: { id } });
+      if (!f) continue;
+      await this.db.securityFinding.update({ where: { id }, data: { status: "IN_FIX", fixTaskId: taskId, history: addHist(f, "Bia", "Tarefa de correção criada.", "IN_FIX") } });
+    }
+  }
+
+  /**
+   * Depois do merge de uma missão de correção: os achados do projeto que ela
+   * corrigia passam a aguardar reteste (a checagem de release confirma).
+   * Devolve o repositório a retestar, se houver.
+   */
+  async afterMerge(missionId: string): Promise<string | null> {
+    const ws = await this.db.missionWorkspace.findUnique({ where: { missionId } });
+    if (!ws) return null;
+    const tasks = await this.db.task.findMany({ where: { missionId }, select: { id: true } });
+    const linked = await this.db.securityFinding.findMany({
+      where: { repositoryId: ws.repositoryId, workspaceId: null, fixTaskId: { in: tasks.map((t) => t.id) }, status: { in: ["OPEN", "IN_FIX"] } },
+    });
+    for (const f of linked) {
+      await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "AWAITING_RETEST", history: addHist(f, "Sistema", "Correção mesclada: aguardando o reteste.", "AWAITING_RETEST") } });
+    }
+    return ws.repositoryId;
+  }
+
+  async gateStatus(missionId: string): Promise<GateVerdict> {
+    const ws = await this.db.missionWorkspace.findUnique({ where: { missionId } });
+    if (!ws) return { scanId: null, blocking: [], scheduled: [], fixed: 0, falsePositives: 0, accepted: 0, summary: "" };
+    const last = await this.db.securityScan.findFirst({ where: { workspaceId: ws.id }, orderBy: { startedAt: "desc" } });
+    return { ...(await this.verdictFor({ workspaceId: ws.id }, last)), scanId: last?.id ?? null };
+  }
+
+  // ==================================================================
+  // Decisões do usuário
+  // ==================================================================
+
+  /** Aceite de risco explícito: justificativa + data de expiração (máx. 90 dias). */
+  async acceptRisk(findingId: string, p: { by: string; justification: string; until: Date }) {
+    const f = await this.db.securityFinding.findUniqueOrThrow({ where: { id: findingId } });
+    const justification = p.justification.trim();
+    if (justification.length < 10) throw new Error("Escreva a justificativa do aceite de risco (mínimo 10 caracteres).");
+    const now = Date.now();
+    if (!(p.until instanceof Date) || Number.isNaN(p.until.getTime()) || p.until.getTime() <= now) throw new Error("A data de expiração precisa ser no futuro.");
+    if (p.until.getTime() > now + MAX_RISK_DAYS * 86_400_000) throw new Error(`O aceite de risco vale no máximo ${MAX_RISK_DAYS} dias.`);
+    if (["FIXED", "FALSE_POSITIVE"].includes(f.status)) throw new Error(`Este achado já está ${STATUS_LABEL[f.status as FindingStatus].toLowerCase()}.`);
+    const updated = await this.db.securityFinding.update({
+      where: { id: f.id },
+      data: {
+        status: "RISK_ACCEPTED",
+        riskAcceptedBy: p.by,
+        riskAcceptedAt: new Date(),
+        riskAcceptedUntil: p.until,
+        riskJustification: justification.slice(0, 2000),
+        history: addHist(f, p.by, `Risco aceito até ${p.until.toISOString().slice(0, 10)}: ${justification}`, "RISK_ACCEPTED"),
+      },
+    });
+    await this.db.event.create({
+      data: {
+        missionId: f.missionId,
+        type: "SECURITY_RISK_ACCEPTED",
+        summary: `${p.by} aceitou o risco de "${f.title}" (${SEVERITY_LABEL[f.severity]}) até ${p.until.toISOString().slice(0, 10)}.`,
+        data: { findingId: f.id, until: p.until.toISOString(), justification },
+      },
+    });
+    await this.ackAlertsOf(f.id, p.by);
+    return updated;
+  }
+
+  async markFalsePositive(findingId: string, p: { by: string; justification: string }) {
+    const f = await this.db.securityFinding.findUniqueOrThrow({ where: { id: findingId } });
+    if (p.justification.trim().length < 10) throw new Error("Explique por que é falso positivo (mínimo 10 caracteres).");
+    const updated = await this.db.securityFinding.update({
+      where: { id: f.id },
+      data: { status: "FALSE_POSITIVE", triaged: true, triageNote: p.justification.trim().slice(0, 2000), history: addHist(f, p.by, `Falso positivo: ${p.justification.trim()}`, "FALSE_POSITIVE") },
+    });
+    await this.db.event.create({ data: { missionId: f.missionId, type: "SECURITY_FALSE_POSITIVE", summary: `${p.by} marcou "${f.title}" como falso positivo.` } });
+    await this.ackAlertsOf(f.id, p.by);
+    return updated;
+  }
+
+  async reopen(findingId: string, by: string) {
+    const f = await this.db.securityFinding.findUniqueOrThrow({ where: { id: findingId } });
+    return this.db.securityFinding.update({
+      where: { id: f.id },
+      data: { status: "OPEN", riskAcceptedUntil: null, fixedAt: null, history: addHist(f, by, "Reaberto manualmente.", "OPEN") },
+    });
+  }
+
+  /** Aceites vencidos voltam a ser pendência (e bloqueio, se crítico/alto). */
+  async expireRiskAcceptances(now = new Date()) {
+    const due = await this.db.securityFinding.findMany({ where: { status: "RISK_ACCEPTED", riskAcceptedUntil: { lte: now } } });
+    for (const f of due) {
+      await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "OPEN", history: addHist(f, "AgentHub", "Aceite de risco vencido: a pendência voltou.", "OPEN") } });
+      await this.db.event.create({ data: { missionId: f.missionId, type: "SECURITY_RISK_EXPIRED", summary: `Aceite de risco de "${f.title}" venceu: a pendência voltou${isBlockingSeverity(f.severity) ? " e bloqueia de novo" : ""}.` } });
+      await this.alert({
+        dedupeKey: `expired:${f.id}:${f.riskAcceptedUntil?.toISOString()}`,
+        kind: "RISK_EXPIRED",
+        severity: f.severity,
+        title: `Aceite de risco venceu: ${f.title}`,
+        body: `${SEVERITY_LABEL[f.severity]} — ${f.location}. ${isBlockingSeverity(f.severity) ? "O bloqueio de merge/entrega/deploy voltou." : "A tarefa de correção voltou a aparecer."}`,
+        repositoryId: f.repositoryId,
+        findingId: f.id,
+        missionId: f.missionId,
+      });
+    }
+    return due.length;
+  }
+
+  // ==================================================================
+  // Alertas
+  // ==================================================================
+
+  async alert(a: { dedupeKey: string; kind: string; severity: Severity | null; title: string; body: string; repositoryId?: string | null; findingId?: string | null; scanId?: string | null; missionId?: string | null }) {
+    await this.db.securityAlert.upsert({
+      where: { dedupeKey: a.dedupeKey },
+      create: { ...a, severity: a.severity ?? undefined },
+      update: {},
+    });
+  }
+
+  private async ackAlertsOf(findingId: string, by: string) {
+    await this.db.securityAlert.updateMany({ where: { findingId, acknowledgedAt: null }, data: { acknowledgedAt: new Date(), acknowledgedBy: by } });
+  }
+
+  async ackAlert(id: string | "all", by: string) {
+    await this.db.securityAlert.updateMany({ where: { ...(id === "all" ? {} : { id }), acknowledgedAt: null }, data: { acknowledgedAt: new Date(), acknowledgedBy: by } });
+  }
+
+  // ==================================================================
+  // Agendas e alvos
+  // ==================================================================
+
+  async ensureSchedules(repositoryId: string) {
+    const have = await this.db.securitySchedule.findMany({ where: { repositoryId } });
+    for (const s of DEFAULT_SCHEDULES) {
+      if (have.some((h) => h.frequency === s.frequency)) continue;
+      await this.db.securitySchedule.create({
+        data: { repositoryId, frequency: s.frequency, hour: s.hour, minute: s.minute, weekday: s.weekday ?? null, monthDay: s.monthDay ?? null, nextRunAt: nextRunAt(s) },
+      });
+    }
+  }
+
+  async updateSchedule(id: string, patch: { enabled?: boolean; hour?: number; minute?: number; weekday?: number | null; monthDay?: number | null }) {
+    const s = await this.db.securitySchedule.findUniqueOrThrow({ where: { id } });
+    const spec: ScheduleSpec = {
+      frequency: s.frequency,
+      hour: patch.hour ?? s.hour,
+      minute: patch.minute ?? s.minute,
+      weekday: patch.weekday !== undefined ? patch.weekday : s.weekday,
+      monthDay: patch.monthDay !== undefined ? patch.monthDay : s.monthDay,
+    };
+    if (spec.hour < 0 || spec.hour > 23 || spec.minute < 0 || spec.minute > 59) throw new Error("Horário inválido.");
+    if (spec.weekday != null && (spec.weekday < 0 || spec.weekday > 6)) throw new Error("Dia da semana inválido.");
+    if (spec.monthDay != null && (spec.monthDay < 1 || spec.monthDay > 28)) throw new Error("Dia do mês: de 1 a 28.");
+    return this.db.securitySchedule.update({
+      where: { id },
+      data: { enabled: patch.enabled ?? s.enabled, hour: spec.hour, minute: spec.minute, weekday: spec.weekday ?? null, monthDay: spec.monthDay ?? null, nextRunAt: nextRunAt(spec) },
+    });
+  }
+
+  /** Reserva (com trava) as agendas vencidas: cada uma roda numa única réplica. */
+  async claimDue(now = new Date()) {
+    const due = await this.db.securitySchedule.findMany({ where: { enabled: true, nextRunAt: { lte: now } }, orderBy: { nextRunAt: "asc" }, take: 5 });
+    const claimed = [];
+    for (const s of due) {
+      const r = await this.db.securitySchedule.updateMany({
+        where: { id: s.id, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
+        data: { lockedUntil: new Date(now.getTime() + 30 * 60_000) },
+      });
+      if (r.count === 1) claimed.push(s);
+    }
+    return claimed;
+  }
+
+  async scheduleDone(id: string, scanId: string | null, status: "PASSED" | "BLOCKED" | "ERROR") {
+    const s = await this.db.securitySchedule.findUniqueOrThrow({ where: { id } });
+    await this.db.securitySchedule.update({
+      where: { id },
+      data: { lastRunAt: new Date(), lastScanId: scanId, lastStatus: status, lockedUntil: null, nextRunAt: nextRunAt(s, new Date()) },
+    });
+  }
+
+  async addTarget(p: { repositoryId: string; url: string; label: string; by: string }) {
+    let u: URL;
+    try {
+      u = new URL(p.url.trim());
+    } catch {
+      throw new Error("URL inválida.");
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Só http(s).");
+    if (u.username || u.password) throw new Error("Não coloque usuário/senha na URL do alvo.");
+    u.hash = "";
+    return this.db.securityTarget.upsert({
+      where: { repositoryId_url: { repositoryId: p.repositoryId, url: u.toString() } },
+      create: { repositoryId: p.repositoryId, url: u.toString(), label: p.label.trim().slice(0, 80), createdBy: p.by, enabled: true },
+      update: { enabled: true, label: p.label.trim().slice(0, 80) },
+    });
+  }
+
+  async removeTarget(id: string) {
+    await this.db.securityTarget.delete({ where: { id } });
+  }
+}

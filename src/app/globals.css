@@ -18,6 +18,21 @@ body {
   background-attachment: fixed;
 }
 
+/* Relatório de segurança para impressão / PDF */
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #0f172a;
+  }
+  .print-sheet {
+    padding: 0 !important;
+  }
+  @page {
+    margin: 16mm;
+  }
+}
+
 @layer components {
   .card {
     @apply rounded-2xl border border-white/[0.06] bg-navy-900/70 backdrop-blur-sm;

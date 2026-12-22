@@ -5,17 +5,24 @@ import { PrismaStore } from "@/persistence/prisma-store";
 import { prisma } from "@/persistence/db";
 import { createProvider, providerIdFromEnv } from "@/providers";
 import { PrismaCodeDelivery } from "@/code/delivery";
+import { PrismaSecurity } from "@/security/service";
 
 export function getCodeDelivery(): PrismaCodeDelivery {
   return new PrismaCodeDelivery(prisma);
 }
 
+export function getSecurityService(): PrismaSecurity {
+  return new PrismaSecurity(prisma, getCodeDelivery());
+}
+
 export function getOrchestrator(): Orchestrator {
+  const code = getCodeDelivery();
   return new Orchestrator(
     new PrismaStore(prisma),
     createProvider(),
     { taskTimeoutMs: Number(process.env.TASK_TIMEOUT_MS) || 60_000 },
-    getCodeDelivery(),
+    code,
+    new PrismaSecurity(prisma, code),
   );
 }
 

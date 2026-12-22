@@ -21,6 +21,7 @@ import {
   SCENE_H,
   SCENE_W,
   WALL_H,
+  WING_FLOOR,
   type Cell,
   type Pt,
   type RoomRect,
@@ -29,7 +30,7 @@ import {
 } from "./geometry";
 import { ANIMATIONS, buildSpriteSheet, SPRITE_H, SPRITE_W, shade, type Appearance, type Pose } from "./sprites";
 import type { Flow, Visual } from "./state";
-import { decorFurniture, decorKind, platformFurniture, roomFurniture, seatOf, GRID_RES, type Box, type Furniture } from "./scene-config";
+import { decorFurniture, decorKind, deskSpan, platformFurniture, roomFurniture, seatOf, GRID_RES, type Box, type Furniture } from "./scene-config";
 import type { ActorView } from "./life";
 import type { WalkMap } from "./walkmap";
 
@@ -241,6 +242,15 @@ const ICON: Record<string, string[]> = {
     ".#...#.",
     "..###..",
   ],
+  target: [
+    "..###..",
+    ".#...#.",
+    "#..#..#",
+    "#.###.#",
+    "#..#..#",
+    ".#...#.",
+    "..###..",
+  ],
 };
 
 // ---------------------------------------------------------------- tema por departamento
@@ -258,6 +268,9 @@ const THEME: Record<Theme, ThemeStyle> = {
   dados: { accent: "#2dd4bf", floorTint: "#10274a", monitors: 2, icon: "chart" },
   qualidade: { accent: "#f472b6", floorTint: "#1d1d4a", monitors: 2, icon: "shield" },
   operacoes: { accent: P.amber, floorTint: "#1c2146", monitors: 2, icon: "gear" },
+  // Ala de Segurança: lado vermelho (Rex) e lado azul (Bia), em tons discretos.
+  redteam: { accent: "#f87171", floorTint: "#221a45", monitors: 2, icon: "target" },
+  blueteam: { accent: "#60a5fa", floorTint: "#14224f", monitors: 2, icon: "shield" },
   generic: { accent: P.cyan, floorTint: "#152048", monitors: 2, icon: "hex" },
 };
 
@@ -455,7 +468,7 @@ export class OfficeRenderer {
     this.floors = floors.canvas;
     for (const room of rooms) {
       this.drawRoomFloor(floors.ctx, room);
-      this.paths.set(room.agentId, pathToCenter(room.cell));
+      this.paths.set(room.agentId, pathToCenter(room.cell, room.rect));
     }
     for (const cell of freeCells) this.drawDecorFloor(floors.ctx, cell);
     this.buildStatics(freeCells);
@@ -566,6 +579,12 @@ export class OfficeRenderer {
               box(c, b.x0, b.y0, b.x1, b.y1, 0, 5, "#3b2f74", "#2c2358", "#221b47");
               box(c, b.x0, b.y0, b.x0 + 0.25, b.y1, 5, 9, "#4a3b8f", "#2c2358", "#221b47");
             });
+            break;
+          case "threatBoard":
+            add(f, (c) => this.threatBoard(c, b), { dyn: (tick, data) => this.threatBoardFrame(room, b, tick, data) });
+            break;
+          case "monitorPanel":
+            add(f, (c) => this.monitorPanel(c, b), { dyn: (tick, data) => this.monitorPanelFrame(room, b, tick, data) });
             break;
         }
       }
@@ -891,10 +910,22 @@ export class OfficeRenderer {
     // Bordas neon da plataforma
     line(ctx, iso(0, 24), iso(24, 24), "#22d3ee55");
     line(ctx, iso(24, 0), iso(24, 24), "#a78bfa55");
+    // Ala de Segurança (anexo à direita), quando há Rex/Bia na equipe.
+    if (this.rooms.some((r) => r.half)) {
+      const w = WING_FLOOR;
+      box(ctx, w.x0, w.y0, w.x1, w.y1, -7, 0, P.ground, P.groundSide, "#050918");
+      for (let x = w.x0; x < w.x1; x++) for (let y = w.y0; y < w.y1; y++) if ((x + y) % 2) floorQuad(ctx, x, y, x + 1, y + 1, 0, P.groundAlt);
+      line(ctx, iso(w.x0, w.y1), iso(w.x1, w.y1), "#22d3ee55");
+      line(ctx, iso(w.x1, w.y0), iso(w.x1, w.y1), "#a78bfa55");
+      // Faixa discreta vermelho/azul na base da frente.
+      const mid = (w.x0 + w.x1) / 2;
+      line(ctx, iso(w.x0 + 0.3, w.y1, -2), iso(mid, w.y1, -2), "#f8717144");
+      line(ctx, iso(mid, w.y1, -2), iso(w.x1 - 0.3, w.y1, -2), "#60a5fa44");
+    }
 
     // Corredores (linhas de rede) de todas as salas até o Atlas, em tom apagado
     for (const room of this.rooms) {
-      const path = pathToCenter(room.cell);
+      const path = pathToCenter(room.cell, room.rect);
       for (let i = 1; i < path.length; i++) {
         line(ctx, iso(path[i - 1].x, path[i - 1].y), iso(path[i].x, path[i].y), "#1d3f86", 2);
       }
@@ -942,10 +973,10 @@ export class OfficeRenderer {
   /** Mesa com monitores, teclado e luminária (o conteúdo das telas é desenhado a cada quadro). */
   private drawDesk(ctx: Ctx, room: RoomSlot) {
     const { x0, y0, x1 } = room.rect;
-    // Mesa encostada na parede direita
-    const dx0 = x0 + 1;
-    const dx1 = x1 - 1;
-    box(ctx, dx0, y0 + 0.3, dx1, y0 + 1.3, 0, 7, P.woodTop, P.woodFront, P.woodSide);
+    // Mesa encostada na parede direita (meia sala: mesa estreita de ponta a ponta)
+    const { x0: dx0, x1: dx1 } = deskSpan(room);
+    const dark = room.theme === "redteam" || room.theme === "blueteam";
+    box(ctx, dx0, y0 + 0.3, dx1, y0 + 1.3, 0, 7, dark ? "#3a4566" : P.woodTop, dark ? "#252e4a" : P.woodFront, dark ? "#1b2238" : P.woodSide);
     // Monitores (molduras); o conteúdo da tela é desenhado a cada frame
     for (const m of this.monitorSlots(room)) {
       box(ctx, m.x0, y0 + 0.45, m.x1, y0 + 0.6, 7, 17, P.monitorEdge, P.monitor, "#141b33");
@@ -953,10 +984,12 @@ export class OfficeRenderer {
     }
     // Teclado e itens na mesa
     const mid = (x0 + x1) / 2;
-    floorQuad(ctx, mid + 0.2, y0 + 0.85, mid + 1.4, y0 + 1.15, 7, P.keyboard);
-    floorQuad(ctx, mid + 1.6, y0 + 0.9, mid + 1.8, y0 + 1.1, 7, "#94a3b8"); // mouse
+    const kb = room.half ? seatOf(room).x - 0.6 : mid + 0.2;
+    floorQuad(ctx, kb, y0 + 0.85, kb + 1.2, y0 + 1.15, 7, P.keyboard);
+    floorQuad(ctx, kb + 1.3, y0 + 0.9, kb + 1.5, y0 + 1.1, 7, "#94a3b8"); // mouse
+    const mug = this.mugPos(room);
     if (room.theme === "pesquisa") this.globe(ctx, dx0 + 0.3, y0 + 0.75);
-    else box(ctx, dx0 + 0.2, y0 + 0.7, dx0 + 0.45, y0 + 0.95, 7, 10, "#e2e8f0", "#cbd5e1", "#94a3b8"); // caneca
+    else box(ctx, mug.x - 0.125, mug.y - 0.125, mug.x + 0.125, mug.y + 0.125, 7, 10, "#e2e8f0", "#cbd5e1", "#94a3b8"); // caneca
     // Luminária de mesa (a luz é desenhada a cada frame, conforme a hora)
     const lamp = this.lampPos(room);
     box(ctx, lamp.x - 0.15, lamp.y - 0.15, lamp.x + 0.15, lamp.y + 0.15, 7, 8, "#334155", "#1e293b", "#172033");
@@ -968,14 +1001,21 @@ export class OfficeRenderer {
   /** Posição da luminária na mesa: ponta direita, ou frente-esquerda se houver 3 monitores. */
   private lampPos(room: RoomSlot): { x: number; y: number } {
     const { x0, x1, y0 } = room.rect;
+    if (room.half) return { x: x0 + 0.5, y: y0 + 0.75 };
     return THEME[room.theme].monitors >= 3 ? { x: x0 + 1.4, y: y0 + 1.1 } : { x: x1 - 1.3, y: y0 + 0.75 };
+  }
+
+  /** Centro da caneca na mesa (o vapor da manhã sai daqui). */
+  private mugPos(room: RoomSlot): { x: number; y: number } {
+    const { x0, x1, y0 } = room.rect;
+    return room.half ? { x: x1 - 0.55, y: y0 + 0.82 } : { x: x0 + 1.325, y: y0 + 0.82 };
   }
 
   private monitorSlots(room: RoomSlot): { x0: number; x1: number }[] {
     const { x0, x1 } = room.rect;
-    const mid = (x0 + x1) / 2 + 0.4;
+    const mid = room.half ? seatOf(room).x : (x0 + x1) / 2 + 0.4;
     const n = THEME[room.theme].monitors;
-    const w = 1.15;
+    const w = room.half ? 0.85 : 1.15;
     const gap = 0.1;
     const total = n * w + (n - 1) * gap;
     return Array.from({ length: n }, (_, i) => {
@@ -1237,9 +1277,9 @@ export class OfficeRenderer {
       const room = this.rooms.find((r) => r.agentId === m.id);
       if (!room) return;
       const L = this.light;
-      const { x0, y0 } = room.rect;
       if ((L.phase === "morning" || L.phase === "dawn") && room.theme !== "pesquisa") {
-        const mug = iso(x0 + 1 + 0.32, y0 + 0.82, 10);
+        const mp = this.mugPos(room);
+        const mug = iso(mp.x, mp.y, 10);
         const f = tick % 12;
         ctx.fillStyle = "#e2e8f0aa";
         ctx.fillRect(mug.x + (f < 6 ? 0 : 1), mug.y - 2 - Math.floor(f / 4), 1, 1);
@@ -1261,7 +1301,7 @@ export class OfficeRenderer {
   private drawGrid(map: WalkMap) {
     const ctx = this.ctx;
     const s = 1 / GRID_RES;
-    for (let j = 0; j < map.n; j++) {
+    for (let j = 0; j < map.h; j++) {
       for (let i = 0; i < map.n; i++) {
         const k = j * map.n + i;
         if (!map.free[k]) {
@@ -1345,6 +1385,21 @@ export class OfficeRenderer {
         }
         break;
       }
+      case "redteam": {
+        // Terminal de ataque: linhas de requisição e um alvo piscando.
+        for (let row = 0; row < 3; row++) prect(ctx, pl, 1, h - 2 - row * 2, 1 + Math.floor(r() * (w - 2)), 1, row === 0 ? "#fca5a5" : "#f8717199");
+        if (tick % 6 < 3) prect(ctx, pl, w - 2, 1, 2, 2, "#f87171");
+        break;
+      }
+      case "blueteam": {
+        // Monitoramento: linha de tráfego correndo + status verde.
+        for (let x = 1; x < w; x++) {
+          const yv = 2 + Math.floor((Math.sin((tick + x * 2) / 3) * 0.5 + 0.5) * (h - 4));
+          ppx(ctx, pl, x, yv, "#93c5fd");
+        }
+        prect(ctx, pl, 1, 0, 2, 1, P.emerald);
+        break;
+      }
       default: {
         for (let row = 0; row < 3; row++) prect(ctx, pl, 2, h - 2 - row * 2, 2 + Math.floor(r() * (w - 4)), 1, "#22d3eeaa");
       }
@@ -1417,9 +1472,13 @@ export class OfficeRenderer {
     const ids = [...data.agents.keys()].filter((id) => id !== data.orchestratorId);
     // Nó central
     pbitmap(ctx, L, cxr - 3, 15, ICON.hex, { "#": tick % 12 < 6 ? P.cyan : "#67e8f9" });
-    ids.slice(0, 6).forEach((id, i) => {
+    // Até 8 nós (com Rex e Bia o espaçamento cai de 6 para 5 px).
+    const shown = ids.slice(0, 8);
+    const step = shown.length > 6 ? 5 : 6;
+    const first = shown.length > 6 ? cxr - Math.floor(((shown.length - 1) * step + 3) / 2) : cxr - 15;
+    shown.forEach((id, i) => {
       const a = data.agents.get(id)!;
-      const r = cxr - 15 + i * 6;
+      const r = first + i * step;
       const vv = 9;
       prect(ctx, L, cxr, 14, 1, 1, "#22d3ee66");
       prect(ctx, L, r + 1, vv + 3, 1, 3, "#22d3ee44");
@@ -1491,6 +1550,61 @@ export class OfficeRenderer {
   }
 
   /** Holograma na mesa de centro do lounge. */
+  // ---------------------------------------------------------------- ala de Segurança
+  /** Quadro de ameaças do Rex: quadro de pé, face voltada para +x. */
+  private threatBoard(ctx: Ctx, b: Box) {
+    // pés
+    box(ctx, b.x0, b.y0 + 0.1, b.x1, b.y0 + 0.25, 0, 7, "#334155", "#1e293b", "#172033");
+    box(ctx, b.x0, b.y1 - 0.25, b.x1, b.y1 - 0.1, 0, 7, "#334155", "#1e293b", "#172033");
+    // quadro
+    box(ctx, b.x0, b.y0, b.x1, b.y1, 7, 21, "#3b4466", "#262d4a", "#141a30");
+    const pl = planeL(b.x1, b.y1, 0);
+    const len = Math.round((b.y1 - b.y0) * 8);
+    prect(ctx, pl, 1, 8, len - 2, 12, "#170d1c");
+    prect(ctx, pl, 1, 19, len - 2, 1, "#f8717166");
+    pbitmap(ctx, pl, 2, 10, ICON.target, { "#": "#f87171aa" });
+    // cartões de ameaça (fixos)
+    for (let k = 0; k < 3; k++) prect(ctx, pl, 10, 16 - k * 3, len - 12, 1, k === 0 ? "#fca5a5" : "#94a3b8");
+  }
+
+  /** Quadro do Rex aceso: alvos piscando quando ele está atacando (trabalhando). */
+  private threatBoardFrame(room: RoomSlot, b: Box, tick: number, data: SceneData) {
+    const v = data.agents.get(room.agentId)?.visual;
+    const active = v === "working" || v === "reviewing";
+    const pl = planeL(b.x1, b.y1, 0);
+    if (active) {
+      if (tick % 6 < 3) pbitmap(this.ctx, pl, 2, 10, ICON.target, { "#": "#fecaca" });
+      const k = Math.floor(tick / 5) % 3;
+      prect(this.ctx, pl, 10, 16 - k * 3, 2, 1, "#ffffff");
+    } else if (tick % 24 < 12) ppx(this.ctx, pl, 5, 13, "#f87171");
+  }
+
+  /** Painel de monitoramento da Bia: tela de pé, face voltada para +y. */
+  private monitorPanel(ctx: Ctx, b: Box) {
+    box(ctx, b.x0 + 0.1, b.y0, b.x0 + 0.25, b.y1, 0, 7, "#334155", "#1e293b", "#172033");
+    box(ctx, b.x1 - 0.25, b.y0, b.x1 - 0.1, b.y1, 0, 7, "#334155", "#1e293b", "#172033");
+    box(ctx, b.x0, b.y0, b.x1, b.y1, 7, 20, "#3b4466", "#262d4a", "#141a30");
+    const pl = planeR(b.x0, b.y1, 0);
+    const len = Math.round((b.x1 - b.x0) * 8);
+    prect(ctx, pl, 1, 8, len - 2, 11, "#081428");
+    prect(ctx, pl, 1, 18, len - 2, 1, "#60a5fa66");
+  }
+
+  /** Painel da Bia: gráfico de tráfego correndo e luzes de status (mais vivas em análise). */
+  private monitorPanelFrame(room: RoomSlot, b: Box, tick: number, data: SceneData) {
+    const ctx = this.ctx;
+    const v = data.agents.get(room.agentId)?.visual;
+    const active = v === "working" || v === "reviewing";
+    const pl = planeR(b.x0, b.y1, 0);
+    const len = Math.round((b.x1 - b.x0) * 8);
+    const speed = active ? 1 : 4;
+    for (let x = 2; x < len - 2; x++) {
+      const yv = 10 + Math.floor((Math.sin((Math.floor(tick / speed) + x * 1.7) / 2.2) * 0.5 + 0.5) * 5);
+      ppx(ctx, pl, x, yv, active ? "#93c5fd" : "#3b82f699");
+    }
+    for (let k = 0; k < 3; k++) ppx(ctx, pl, len - 4 - k * 2, 17, active && (tick + k * 3) % 8 < 4 ? P.amber : P.emerald);
+  }
+
   private hologram(b: Box, tick: number) {
     const ctx = this.ctx;
     const p = iso((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, 6);

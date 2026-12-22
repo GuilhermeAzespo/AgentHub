@@ -9,6 +9,10 @@ import { deliveryStatusLabel, deliveryStatusTone, prStatusLabel, testStatusLabel
 import { DiffViewer, type DiffFile } from "./DiffViewer";
 import { FileTree } from "./FileTree";
 import { DeliveryDecision, PullRequestActions } from "./DeliveryActions";
+import { deliverySecurity } from "@/security/queries";
+import { isBlockingSeverity, type ToolRun } from "@/security/types";
+import { FindingRow, ScanStatusBadge, SimBadge, ToolTable, scanKindLabel } from "@/components/security/bits";
+import { RunSecurityNow } from "@/components/security/SecurityActions";
 
 export const DELIVERY_PARTS = [
   { key: "resumo", label: "Resumo" },
@@ -19,6 +23,7 @@ export const DELIVERY_PARTS = [
   { key: "preview", label: "Preview" },
   { key: "artefatos", label: "Artefatos" },
   { key: "pr", label: "Pull request" },
+  { key: "seguranca", label: "Segurança" },
 ] as const;
 
 type Part = (typeof DELIVERY_PARTS)[number]["key"];
@@ -44,10 +49,12 @@ export async function DeliveryPanel({ mission, part, commitId }: { mission: Miss
   const lastRound = d.testRuns[0]?.round ?? 0;
   const lastRuns = d.testRuns.filter((t) => t.round === lastRound);
   const failing = lastRuns.filter((t) => t.status === "FAILED" || t.status === "TIMEOUT");
+  const security = await deliverySecurity(d.id);
   const counts: Partial<Record<Part, string>> = {
     arquivos: String(d.changes.length),
     commits: String(d.commits.length),
     testes: lastRuns.length ? (failing.length ? `${failing.length}✗` : "✓") : "",
+    seguranca: security.scans.length ? (security.blocking ? `${security.blocking}✗` : "✓") : "",
   };
 
   return (
@@ -89,7 +96,7 @@ export async function DeliveryPanel({ mission, part, commitId }: { mission: Miss
         ))}
       </nav>
 
-      {active === "resumo" && <Summary mission={mission} d={d} lastRuns={lastRuns} />}
+      {active === "resumo" && <Summary mission={mission} d={d} lastRuns={lastRuns} securityBlocking={security.blocking} />}
       {active === "arquivos" && (
         <Card>
           <DiffViewer files={d.changes.map(toDiffFile)} emptyText="Nenhum arquivo alterado ainda: os agentes ainda não entregaram código." />
@@ -107,8 +114,96 @@ export async function DeliveryPanel({ mission, part, commitId }: { mission: Miss
       {active === "commits" && <Commits d={d} commitId={commitId} href={href} />}
       {active === "testes" && <Tests d={d} />}
       {active === "preview" && <Preview d={d} />}
-      {active === "artefatos" && <Artifacts d={d} mission={mission} />}
-      {active === "pr" && <PullRequestView d={d} />}
+      {active === "artefatos" && <Artifacts d={d} mission={mission} securityBlocking={security.blocking} />}
+      {active === "pr" && <PullRequestView d={d} securityBlocked={security.blocking > 0} />}
+      {active === "seguranca" && <SecurityTab d={d} s={security} />}
+    </div>
+  );
+}
+
+function SecurityTab({ d, s }: { d: D; s: Awaited<ReturnType<typeof deliverySecurity>> }) {
+  const last = s.scans[0];
+  const tools = (last && Array.isArray(last.tools) ? last.tools : []) as unknown as ToolRun[];
+  const scheduled = s.findings.filter((f) => !isBlockingSeverity(f.severity) && ["OPEN", "IN_FIX", "AWAITING_RETEST"].includes(f.effective));
+  return (
+    <div className="grid gap-4">
+      <Card className={s.blocking ? "border-rose-400/40 bg-rose-500/[0.04]" : last ? "border-emerald-400/25" : ""}>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Portão de segurança (Rex + Bia)</div>
+            <p className="mt-1 text-sm text-slate-200">
+              {!last
+                ? "O portão roda depois que a Vera aprova o código: varreduras automáticas, ataque do Rex no ambiente isolado e triagem da Bia."
+                : s.blocking
+                  ? `Entrega BLOQUEADA: ${s.blocking} achado(s) crítico/alto aberto(s). Libera com correção + reteste, ou com aceite de risco registrado (justificativa e validade).`
+                  : "Sem achado crítico/alto aberto: a entrega pode seguir."}
+            </p>
+            {scheduled.length > 0 && (
+              <p className="mt-1 text-xs text-amber-200">{scheduled.length} achado(s) médio/baixo seguem com tarefa e prazo de correção (listados abaixo).</p>
+            )}
+          </div>
+          <RunSecurityNow workspaceId={d.id} compact />
+        </div>
+        {last && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            Última execução: <ScanStatusBadge s={last.status} />
+            <Link className="text-cyan-300 hover:underline" href={`/seguranca/varreduras/${last.id}`}>
+              {scanKindLabel(last.kind)}
+              {last.round > 1 ? ` (rodada ${last.round})` : ""} · {dateTime(last.startedAt)}
+            </Link>
+            {last.isSimulated && <SimBadge />}
+            <a className="ml-auto text-cyan-300 hover:underline" href={`/api/security/scans/${last.id}/report.md`}>
+              relatório .md
+            </a>
+            <Link className="text-cyan-300 hover:underline" href={`/relatorio-seguranca/${last.id}`} target="_blank">
+              PDF
+            </Link>
+          </div>
+        )}
+      </Card>
+      {last?.summary && (
+        <Card>
+          <SectionTitle>Relatório de segurança</SectionTitle>
+          <p className="whitespace-pre-wrap text-sm text-slate-300">{last.summary}</p>
+        </Card>
+      )}
+      <Card>
+        <SectionTitle>Achados desta entrega ({s.findings.length})</SectionTitle>
+        {s.findings.length === 0 ? (
+          <p className="text-sm text-slate-500">Nenhum achado registrado.</p>
+        ) : (
+          <ul className="grid gap-2">
+            {s.findings.map((f) => (
+              <FindingRow key={f.id} f={f} />
+            ))}
+          </ul>
+        )}
+      </Card>
+      {tools.length > 0 && (
+        <Card>
+          <SectionTitle>Ferramentas da última execução</SectionTitle>
+          <ToolTable tools={tools} />
+        </Card>
+      )}
+      {s.scans.length > 1 && (
+        <Card>
+          <SectionTitle>Rodadas do portão</SectionTitle>
+          <ul className="divide-y divide-white/[0.05] text-sm">
+            {s.scans.map((x) => (
+              <li key={x.id}>
+                <Link href={`/seguranca/varreduras/${x.id}`} className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/[0.03]">
+                  <ScanStatusBadge s={x.status} />
+                  <span className="text-slate-200">
+                    {scanKindLabel(x.kind)}
+                    {x.round > 1 ? ` · rodada ${x.round}` : ""}
+                  </span>
+                  <span className="ml-auto text-xs text-slate-500">{dateTime(x.startedAt)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
     </div>
   );
 }
@@ -127,9 +222,16 @@ function toDiffFile(c: D["changes"][number]): DiffFile {
   };
 }
 
-function Summary({ mission, d, lastRuns }: { mission: MissionLite; d: D; lastRuns: D["testRuns"] }) {
+function securityBlockText(n: number) {
+  return n
+    ? `Bloqueada pelo portão de segurança: ${n} achado(s) crítico/alto aberto(s). Libera com correção + reteste do Rex, ou com aceite de risco registrado (justificativa e validade) na aba Segurança.`
+    : null;
+}
+
+function Summary({ mission, d, lastRuns, securityBlocking }: { mission: MissionLite; d: D; lastRuns: D["testRuns"]; securityBlocking: number }) {
   const pending = mission.approvals.find((a) => a.kind === "MERGE" && a.status === "PENDING");
   const payload = (pending?.payload ?? {}) as { testsPassing?: boolean; blocked?: string | null };
+  const blocked = payload.blocked ?? securityBlockText(securityBlocking);
   const agents = new Map<string, { name: string; color: string }>();
   for (const t of mission.tasks) agents.set(t.assignee.id, { name: t.assignee.name, color: t.assignee.avatarColor });
   for (const r of d.reviews) if (r.reviewer) agents.set(r.reviewer.id, { name: r.reviewer.name, color: r.reviewer.avatarColor });
@@ -146,7 +248,12 @@ function Summary({ mission, d, lastRuns }: { mission: MissionLite; d: D; lastRun
             <p className="mt-1 mb-4 text-sm text-slate-300">
               Nada é mesclado sem você. {payload.testsPassing ? "Testes e build passaram." : "Os testes não passaram ou não rodaram."}
             </p>
-            <DeliveryDecision workspaceId={d.id} testsPassing={!!payload.testsPassing} blocked={payload.blocked ?? null} mergeLabel={mergeLabel} />
+            <DeliveryDecision workspaceId={d.id} testsPassing={!!payload.testsPassing} blocked={blocked} mergeLabel={mergeLabel} />
+            {securityBlocking > 0 && (
+              <Link href={`/missoes/${mission.id}?aba=entrega&parte=seguranca`} className="mt-3 inline-block text-xs text-cyan-300 hover:underline">
+                Ver achados de segurança →
+              </Link>
+            )}
           </Card>
         )}
         {!pending && d.decidedAt && (
@@ -400,15 +507,17 @@ function Preview({ d }: { d: D }) {
   );
 }
 
-function Artifacts({ d, mission }: { d: D; mission: MissionLite }) {
+function Artifacts({ d, mission, securityBlocking }: { d: D; mission: MissionLite; securityBlocking: number }) {
   const pending = mission.approvals.find((a) => a.kind === "MERGE" && a.status === "PENDING");
-  const blocked = (pending?.payload as { blocked?: string } | null)?.blocked;
+  const blocked = (pending?.payload as { blocked?: string } | null)?.blocked ?? securityBlockText(securityBlocking);
   return (
     <Card>
       {blocked && <div className="mb-4 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-200">{blocked}</div>}
-      {d.artifacts.length === 0 ? (
+      {d.artifacts.length === 0 || securityBlocking > 0 ? (
         <p className="text-sm text-slate-500">
-          Os artefatos (.zip e .patch) são gerados depois da revisão da Vera, após a varredura de segredos.
+          {securityBlocking > 0
+            ? "Downloads retidos enquanto o portão de segurança bloquear a entrega."
+            : "Os artefatos (.zip e .patch) são gerados depois da revisão da Vera e do portão de segurança, após a varredura de segredos."}
         </p>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2">
@@ -437,7 +546,7 @@ function Artifacts({ d, mission }: { d: D; mission: MissionLite }) {
   );
 }
 
-function PullRequestView({ d }: { d: D }) {
+function PullRequestView({ d, securityBlocked }: { d: D; securityBlocked: boolean }) {
   const pr = d.pullRequest;
   if (!pr) {
     return (
@@ -460,9 +569,12 @@ function PullRequestView({ d }: { d: D }) {
           </a>
         )}
         <div className="ml-auto">
-          <PullRequestActions workspaceId={d.id} canOpen={!unavailable && d.status !== "REJECTED"} opened={!!pr.number} />
+          <PullRequestActions workspaceId={d.id} canOpen={!unavailable && d.status !== "REJECTED" && !securityBlocked} opened={!!pr.number} />
         </div>
       </div>
+      {securityBlocked && !pr.number && (
+        <div className="mt-4 rounded-xl border border-rose-400/30 bg-rose-500/10 p-3 text-sm text-rose-200">{securityBlockText(1)?.replace("1 achado(s)", "achado(s)")}</div>
+      )}
       {unavailable && pr.unavailableReason && (
         <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-sm text-slate-300">
           <strong className="text-white">PR indisponível.</strong> {pr.unavailableReason}

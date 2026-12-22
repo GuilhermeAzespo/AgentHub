@@ -73,6 +73,7 @@ export const approvalKindLabel: Record<ApprovalKind, string> = {
   ITERATION_LIMIT: "Limite de iterações",
   BLOCKED: "Missão travada",
   MERGE: "Entrega de código",
+  SECURITY_FIX: "Correção de segurança",
 };
 
 export const approvalStatusLabel: Record<ApprovalStatus, string> = {

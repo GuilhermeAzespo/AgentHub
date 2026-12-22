@@ -63,7 +63,14 @@ export interface CodeDeliveryPort {
   reviewMaterial(missionId: string): Promise<{ patch: string; files: string[]; additions: number; deletions: number }>;
   recordReview(r: ReviewInput): Promise<void>;
   setStatus(missionId: string, status: DeliveryStatus, extra?: { reviewRounds?: number }): Promise<void>;
-  prepareDelivery(p: { missionId: string; title: string; summary: string; agentNames: string[] }): Promise<PreparedDelivery>;
+  prepareDelivery(p: {
+    missionId: string;
+    title: string;
+    summary: string;
+    agentNames: string[];
+    /** resultado do portão de segurança: bloqueado retém os artefatos */
+    security?: { summary: string; blocked: boolean } | null;
+  }): Promise<PreparedDelivery>;
   merge(p: { missionId: string; actor: string; note: string | null; acceptRisk: boolean }): Promise<{ detail: string }>;
   reject(p: { missionId: string; actor: string; note: string | null }): Promise<void>;
   requestChanges(p: { missionId: string; actor: string; note: string }): Promise<void>;

@@ -135,18 +135,28 @@ describe("estado visual do escritório (derivado dos dados reais)", () => {
 });
 
 describe("geometria e salas", () => {
-  it("cada um dos 7 agentes ganha sua sala, Atlas no centro, sem sobras", () => {
-    const { rooms, overflow, freeCells } = assignRooms(agents.map((a) => ({ id: a.id, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })));
-    expect(rooms).toHaveLength(7);
+  it("cada um dos 9 agentes ganha sua sala, Atlas no centro, Rex e Bia na ala de Segurança, sem sobras", () => {
+    const { rooms, overflow, freeCells } = assignRooms(agents.map((a) => ({ id: a.id, slug: a.slug, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })));
+    expect(rooms).toHaveLength(9);
     expect(overflow).toEqual([]);
     expect(rooms.find((r) => r.agentId === "atlas")?.cell).toEqual({ cx: 1, cy: 1 });
-    expect(new Set(rooms.map((r) => `${r.cell.cx},${r.cell.cy}`)).size).toBe(7);
+    // 7 salas na grade 3×3 + a ala (uma célula, duas meias salas)
+    expect(new Set(rooms.map((r) => `${r.cell.cx},${r.cell.cy}`)).size).toBe(8);
+    expect(rooms.find((r) => r.agentId === "rex")).toMatchObject({ theme: "redteam", half: true, cell: { cx: 3, cy: 1 } });
+    expect(rooms.find((r) => r.agentId === "bia")).toMatchObject({ theme: "blueteam", half: true, cell: { cx: 3, cy: 1 } });
     expect(freeCells).toHaveLength(2); // lounge e jardim
+    // a ala cabe na cena sem redimensionar
+    for (const r of rooms) {
+      const right = iso(r.rect.x1, r.rect.y0, 0);
+      expect(right.x).toBeLessThanOrEqual(360);
+    }
+    expect(iso(31, 9, 0).x).toBeLessThanOrEqual(360);
+    expect(pathToCenter({ cx: 3, cy: 1 }).at(-1)).toEqual({ x: 12, y: 12 });
   });
 
   it("novos departamentos ocupam as células livres", () => {
     const extra = [
-      ...agents.map((a) => ({ id: a.id, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })),
+      ...agents.filter((a) => a.departmentSlug !== "seguranca").map((a) => ({ id: a.id, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })),
       { id: "nina", isOrchestrator: false, departmentSlug: "design" },
       { id: "rui", isOrchestrator: false, departmentSlug: "financeiro" },
       { id: "zoe", isOrchestrator: false, departmentSlug: "suporte" },

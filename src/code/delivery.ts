@@ -321,7 +321,13 @@ export class PrismaCodeDelivery implements CodeDeliveryPort {
     await this.db.missionWorkspace.update({ where: { missionId }, data: { status, ...extra } });
   }
 
-  async prepareDelivery(p: { missionId: string; title: string; summary: string; agentNames: string[] }): Promise<PreparedDelivery> {
+  async prepareDelivery(p: {
+    missionId: string;
+    title: string;
+    summary: string;
+    agentNames: string[];
+    security?: { summary: string; blocked: boolean } | null;
+  }): Promise<PreparedDelivery> {
     const { ws, repo } = await this.load(p.missionId);
     const fsw = new WorkspaceFS(ws.id);
     const fetchBase = this.baseFetcher(ws, repo);
@@ -341,41 +347,8 @@ export class PrismaCodeDelivery implements CodeDeliveryPort {
           .join(", ")}. A entrega não pode seguir até a remoção.`
       : null;
 
-    // 2) artefatos (.patch e .zip)
-    if (!blocked) {
-      const base = `entrega-${ws.branch.replace(/^agenthub\//, "").replace(/[^a-z0-9._-]+/gi, "-")}`.slice(0, 80);
-      const header = [
-        `# ${p.title}`,
-        `# Branch: ${ws.branch} (base ${ws.baseBranch})`,
-        `# Aplicar: git apply ${base}.patch`,
-      ].join("\n");
-      const patch = Buffer.from(buildPatch(changes.map((c) => ({ unified: c.diff })), header), "utf8");
-      let zipFiles: { path: string; content: string }[];
-      if (repo.kind === "NEW_PROJECT") {
-        const tree = await fsw.tree();
-        zipFiles = await Promise.all(tree.map(async (f) => ({ path: f, content: (await fsw.readCurrent(f, fetchBase)) ?? "" })));
-      } else {
-        zipFiles = [...current];
-        const deleted = changes.filter((c) => c.type === "DELETED").map((c) => c.path);
-        zipFiles.push({
-          path: "ENTREGA.md",
-          content: `# ${p.title}\n\nArquivos alterados da branch ${ws.branch}.\n${deleted.length ? `\nRemovidos nesta entrega:\n${deleted.map((d) => `- ${d}`).join("\n")}\n` : ""}`,
-        });
-      }
-      const safeZip = zipFiles.filter((f) => checkPath(f.path).ok);
-      const zip = createZip(safeZip.map((f) => ({ path: f.path, content: f.content })));
-      for (const [kind, name, data] of [
-        ["patch", `${base}.patch`, patch],
-        ["zip", `${base}.zip`, zip],
-      ] as const) {
-        const saved = await fsw.writeArtifact(name, data);
-        await this.db.artifact.upsert({
-          where: { workspaceId_kind: { workspaceId: ws.id, kind } },
-          create: { workspaceId: ws.id, kind, fileName: name, sizeBytes: saved.size, sha256: saved.sha256 },
-          update: { fileName: name, sizeBytes: saved.size, sha256: saved.sha256, createdAt: new Date() },
-        });
-      }
-    }
+    // 2) artefatos (.patch e .zip) — retidos enquanto o portão de segurança bloquear
+    if (!blocked && !p.security?.blocked) await this.generateArtifacts(p.missionId, p.title);
 
     // 3) rascunho do pull request (título e descrição do Atlas)
     const prUnavailableReason =
@@ -397,6 +370,7 @@ export class PrismaCodeDelivery implements CodeDeliveryPort {
       "## Testes",
       testsLine,
       "",
+      ...(p.security ? ["## Segurança (Rex e Bia)", p.security.summary.trim().slice(0, 3000), ""] : []),
       "## Agentes envolvidos",
       p.agentNames.join(", "),
       "",
@@ -422,6 +396,109 @@ export class PrismaCodeDelivery implements CodeDeliveryPort {
 
     await this.db.missionWorkspace.update({ where: { id: ws.id }, data: { status: "AWAITING_APPROVAL" } });
     return { blocked, testsPassing, prAvailable: !prUnavailableReason, prUnavailableReason };
+  }
+
+  /** Gera (ou refaz) o .patch e o .zip da entrega. */
+  async generateArtifacts(missionId: string, title: string) {
+    const { ws, repo } = await this.load(missionId);
+    const fsw = new WorkspaceFS(ws.id);
+    const fetchBase = this.baseFetcher(ws, repo);
+    const changes = await this.db.codeChange.findMany({ where: { workspaceId: ws.id }, orderBy: { path: "asc" } });
+    const current = await Promise.all(
+      changes.filter((c) => c.type !== "DELETED").map(async (c) => ({ path: c.path, content: (await fsw.readCurrent(c.path, fetchBase)) ?? "" })),
+    );
+    const base = `entrega-${ws.branch.replace(/^agenthub\//, "").replace(/[^a-z0-9._-]+/gi, "-")}`.slice(0, 80);
+    const header = [`# ${title}`, `# Branch: ${ws.branch} (base ${ws.baseBranch})`, `# Aplicar: git apply ${base}.patch`].join("\n");
+    const patch = Buffer.from(buildPatch(changes.map((c) => ({ unified: c.diff })), header), "utf8");
+    let zipFiles: { path: string; content: string }[];
+    if (repo.kind === "NEW_PROJECT") {
+      const tree = await fsw.tree();
+      zipFiles = await Promise.all(tree.map(async (f) => ({ path: f, content: (await fsw.readCurrent(f, fetchBase)) ?? "" })));
+    } else {
+      zipFiles = [...current];
+      const deleted = changes.filter((c) => c.type === "DELETED").map((c) => c.path);
+      zipFiles.push({
+        path: "ENTREGA.md",
+        content: `# ${title}\n\nArquivos alterados da branch ${ws.branch}.\n${deleted.length ? `\nRemovidos nesta entrega:\n${deleted.map((d) => `- ${d}`).join("\n")}\n` : ""}`,
+      });
+    }
+    const safeZip = zipFiles.filter((f) => checkPath(f.path).ok);
+    const zip = createZip(safeZip.map((f) => ({ path: f.path, content: f.content })));
+    for (const [kind, name, data] of [
+      ["patch", `${base}.patch`, patch],
+      ["zip", `${base}.zip`, zip],
+    ] as const) {
+      const saved = await fsw.writeArtifact(name, data);
+      await this.db.artifact.upsert({
+        where: { workspaceId_kind: { workspaceId: ws.id, kind } },
+        create: { workspaceId: ws.id, kind, fileName: name, sizeBytes: saved.size, sha256: saved.sha256 },
+        update: { fileName: name, sizeBytes: saved.size, sha256: saved.sha256, createdAt: new Date() },
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Fontes para os testes de segurança
+  // ------------------------------------------------------------------
+
+  /**
+   * Arquivos do workspace da missão para a varredura. Projeto novo: tudo. GitHub:
+   * arquivos alterados + manifestos (dependências, Dockerfile, CI). Com `wantDir`,
+   * monta também uma cópia em disco para as ferramentas externas.
+   */
+  async securitySources(missionId: string, wantDir: boolean): Promise<{ files: { path: string; content: string }[]; dir: string | null; scope: string; patch: string; changed: string[] }> {
+    const { ws, repo } = await this.load(missionId);
+    const fsw = new WorkspaceFS(ws.id);
+    const fetchBase = this.baseFetcher(ws, repo);
+    const changes = await this.db.codeChange.findMany({ where: { workspaceId: ws.id }, orderBy: { path: "asc" } });
+    const changed = changes.filter((c) => c.type !== "DELETED").map((c) => c.path);
+    const tree = await fsw.tree();
+    const manifests = tree.filter((f) => /(^|\/)(package(-lock)?\.json|requirements\.txt|pyproject\.toml|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml)$|^\.github\/workflows\//i.test(f));
+    const wanted = repo.kind === "NEW_PROJECT" ? tree : [...new Set([...changed, ...manifests.slice(0, 40)])];
+    const files: { path: string; content: string }[] = [];
+    for (const f of wanted.slice(0, 2_000)) {
+      const c = await fsw.readCurrent(f, fetchBase).catch(() => null);
+      if (c !== null && c.length <= 1_000_000) files.push({ path: f, content: c });
+    }
+    let dir: string | null = null;
+    if (wantDir) dir = await this.materialize(ws, repo).catch(() => null);
+    const scope =
+      repo.kind === "NEW_PROJECT"
+        ? `Workspace da missão (branch ${ws.branch}): ${files.length} arquivo(s) do projeto ${repo.name}.`
+        : `Workspace da missão (branch ${ws.branch} de ${repo.owner}/${repo.repo}): ${changed.length} arquivo(s) alterado(s) + ${manifests.length} manifesto(s)${dir ? "; cópia completa para as ferramentas externas" : ""}.`;
+    return { files, dir, scope, patch: buildPatch(changes.map((c) => ({ unified: c.diff }))), changed };
+  }
+
+  /** Arquivos de um repositório conectado (testes regulares, sem missão). */
+  async repositorySources(repositoryId: string, workDir: string): Promise<{ files: { path: string; content: string }[]; dir: string | null; scope: string; name: string }> {
+    const repo = await this.db.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    if (repo.kind === "NEW_PROJECT") {
+      let files = await readProjectFiles(repo.id);
+      const merged = files.length > 0;
+      if (!merged) files = scaffoldFiles(repo.name);
+      // As ferramentas externas leem de uma pasta: escrevemos uma cópia isolada.
+      const dir = path.join(workDir, "src");
+      for (const f of files) {
+        if (!checkPath(f.path).ok) continue;
+        const target = path.join(dir, ...f.path.split("/"));
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, f.content, "utf8");
+      }
+      return { files, dir, scope: `Projeto ${repo.name}: ${files.length} arquivo(s) ${merged ? "da versão aprovada" : "do esqueleto (nada mesclado ainda)"}.`, name: repo.name };
+    }
+    if (!this.gh || !repo.owner || !repo.repo) throw new Error(GITHUB_NOT_CONFIGURED);
+    const tar = await this.gh.downloadTarball(repo.owner, repo.repo, repo.defaultBranch);
+    const dir = path.join(workDir, "src");
+    const files: { path: string; content: string }[] = [];
+    for (const e of extractTarGz(tar)) {
+      if (!checkPath(e.path).ok) continue;
+      const target = path.join(dir, ...e.path.split("/"));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, e.content);
+      const text = e.content.toString("utf8");
+      if (files.length < 3_000 && text.length <= 1_000_000 && !text.includes("\0")) files.push({ path: e.path, content: text });
+    }
+    return { files, dir, scope: `${repo.owner}/${repo.repo} @ ${repo.defaultBranch}: ${files.length} arquivo(s) de texto.`, name: `${repo.owner}/${repo.repo}` };
   }
 
   async merge(p: { missionId: string; actor: string; note: string | null; acceptRisk: boolean }) {

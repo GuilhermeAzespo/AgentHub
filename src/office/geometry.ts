@@ -9,7 +9,7 @@ export const OX = SCENE_W / 2;
 export const OY = 40;
 export const WALL_H = 26;
 
-export type Theme = "diretoria" | "projetos" | "pesquisa" | "engenharia" | "dados" | "qualidade" | "operacoes" | "generic";
+export type Theme = "diretoria" | "projetos" | "pesquisa" | "engenharia" | "dados" | "qualidade" | "operacoes" | "redteam" | "blueteam" | "generic";
 export const THEMES: Theme[] = ["diretoria", "projetos", "pesquisa", "engenharia", "dados", "qualidade", "operacoes"];
 
 export interface Pt {
@@ -62,14 +62,34 @@ export interface RoomSlot {
   cell: Cell;
   rect: RoomRect;
   theme: Theme;
+  /** meia sala da ala de Segurança (sem parede esquerda; mesa estreita) */
+  half?: boolean;
+}
+
+/**
+ * Ala de Segurança: anexo à direita da plataforma (célula 3,1), com duas meias
+ * salas lado a lado e sem divisória — Rex (Red Team) e Bia (Blue Team).
+ * Cabe na cena sem mudar o tamanho: o canto mais à direita fica em x = 356 px.
+ */
+export const SECURITY_CELL: Cell = { cx: 3, cy: 1 };
+export const SECURITY_DEPARTMENT = "seguranca";
+export const WING_FLOOR: RoomRect = { x0: 24, y0: 9, x1: 31, y1: 16 };
+export const PLATFORM_FLOOR: RoomRect = { x0: 0, y0: 0, x1: 24, y1: 24 };
+const WING_RED: RoomRect = { x0: 24.75, y0: 9.75, x1: 27.75, y1: 15.5 };
+const WING_BLUE: RoomRect = { x0: 27.75, y0: 9.75, x1: 30.75, y1: 15.5 };
+
+/** Áreas de piso caminháveis (plataforma + ala, se houver). */
+export function floorAreas(rooms: RoomSlot[]): RoomRect[] {
+  return rooms.some((r) => r.half) ? [PLATFORM_FLOOR, WING_FLOOR] : [PLATFORM_FLOOR];
 }
 
 /**
  * Distribui os agentes nas salas: orquestrador no centro, departamentos
  * conhecidos nas células preferidas, novos nas células livres. Quem não couber
- * fica em `overflow` (aparece em cards abaixo da cena).
+ * fica em `overflow` (aparece em cards abaixo da cena). O departamento de
+ * Segurança ocupa a ala anexa: Rex no lado vermelho, Bia no azul.
  */
-export function assignRooms(agents: { id: string; isOrchestrator: boolean; departmentSlug: string }[]): {
+export function assignRooms(agents: { id: string; isOrchestrator: boolean; departmentSlug: string; slug?: string }[]): {
   rooms: RoomSlot[];
   overflow: string[];
   freeCells: Cell[];
@@ -80,7 +100,16 @@ export function assignRooms(agents: { id: string; isOrchestrator: boolean; depar
   const overflow: string[] = [];
   const pending: typeof agents = [];
 
+  // Ala de Segurança: até dois agentes (red = rex ou o primeiro; blue = bia ou o segundo).
+  const sec = agents.filter((a) => !a.isOrchestrator && a.departmentSlug === SECURITY_DEPARTMENT);
+  const red = sec.find((a) => a.slug === "rex") ?? sec.find((a) => a.slug !== "bia");
+  const blue = sec.find((a) => a.slug === "bia" && a !== red) ?? sec.find((a) => a !== red);
+  if (red) rooms.push({ agentId: red.id, cell: SECURITY_CELL, rect: WING_RED, theme: "redteam", half: true });
+  if (blue) rooms.push({ agentId: blue.id, cell: SECURITY_CELL, rect: WING_BLUE, theme: "blueteam", half: true });
+  const inWing = new Set([red?.id, blue?.id].filter(Boolean));
+
   for (const a of agents) {
+    if (inWing.has(a.id)) continue;
     const theme = (THEMES as string[]).includes(a.departmentSlug) ? (a.departmentSlug as Theme) : "generic";
     const cell = a.isOrchestrator ? CENTER : PREFERRED_CELL[a.departmentSlug];
     if (cell && !used.has(key(cell))) {
@@ -100,15 +129,21 @@ export function assignRooms(agents: { id: string; isOrchestrator: boolean; depar
   }
   const freeCells = SPARE_CELLS.filter((c) => !used.has(key(c)));
   // Ordem de desenho: de trás para frente.
-  rooms.sort((a, b) => a.cell.cx + a.cell.cy - (b.cell.cx + b.cell.cy) || a.cell.cx - b.cell.cx);
+  rooms.sort((a, b) => a.cell.cx + a.cell.cy - (b.cell.cx + b.cell.cy) || a.cell.cx - b.cell.cx || a.rect.x0 - b.rect.x0);
   return { rooms, overflow, freeCells };
 }
 
 /**
  * Rota no chão (em tiles) do centro de uma sala até a sala do Atlas,
- * passando pelos corredores (linhas x=8/16 e y=8/16).
+ * passando pelos corredores (linhas x=8/16 e y=8/16). A ala de Segurança
+ * (célula 3,1) desce até o corredor y=16 e segue por ele.
  */
-export function pathToCenter(cell: Cell): Pt[] {
+export function pathToCenter(cell: Cell, rect?: RoomRect): Pt[] {
+  if (cell.cx >= 3) {
+    const r = rect ?? WING_FLOOR;
+    const c = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 };
+    return [c, { x: c.x, y: 16 }, { x: 12, y: 16 }, { x: 12, y: 12 }];
+  }
   const c = { x: cell.cx * 8 + 4, y: cell.cy * 8 + 4 };
   const corridor = (n: number) => (n < 1 ? 8 : 16);
   if (cell.cx === 1 && cell.cy === 1) return [{ x: 12, y: 12 }];

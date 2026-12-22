@@ -20,6 +20,9 @@ import type { LLMProvider, LLMPurpose } from "@/providers/types";
 import type { Store } from "@/persistence/store";
 import { getToolExecutor } from "@/tools/executor";
 import { MAX_REVIEW_ROUNDS, type CodeDeliveryPort, type WorkspaceInfo } from "@/code/port";
+import type { GateVerdict, SecurityPort } from "@/security/port";
+import { parseRedTeam, parseTriage, redTeamPrompt, triagePrompt, type GateItem, type RedTeamResult, type TriageResult } from "@/security/ai";
+import { ownerFor, SEVERITY_LABEL } from "@/security/types";
 import { checkMissionGuards, TimeoutError, withTimeout, type GuardViolation } from "./guards";
 import { approvalRequiredForTool, canUseTool } from "./policy";
 import {
@@ -85,6 +88,8 @@ export class Orchestrator {
     private readonly opts: OrchestratorOptions = {},
     /** Entrega de código (missões com workspace). Opcional: sem ela o fluxo é o de sempre. */
     private readonly code: CodeDeliveryPort | null = null,
+    /** Portão de segurança (Rex + Bia) antes da entrega de código. */
+    private readonly security: SecurityPort | null = null,
   ) {
     this.taskTimeoutMs = opts.taskTimeoutMs ?? 60_000;
     this.maxAttempts = opts.maxAttemptsPerTask ?? 3;
@@ -193,6 +198,13 @@ export class Orchestrator {
           }
         } else failMission = "Usuário encerrou a missão travada.";
         break;
+      case "SECURITY_FIX":
+        // Aprovar: a rota cria o workspace e a missão roda a tarefa de correção já criada.
+        if (!approved) {
+          await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date() });
+          await this.store.addEvent({ missionId, type: "MISSION_CANCELLED", summary: "Correção de segurança recusada: os achados continuam abertos no painel de Segurança." });
+        }
+        break;
     }
 
     if (failMission) {
@@ -235,6 +247,18 @@ export class Orchestrator {
 
     if (action === "merge") {
       if (p.blocked) throw new Error(`A entrega está bloqueada: ${String(p.blocked)}`);
+      if (this.security) {
+        // Regra do portão: crítico/alto aberto (ou aceite de risco vencido) bloqueia o merge.
+        const gate = await this.security.gateStatus(missionId);
+        if (gate.blocking.length) {
+          throw new Error(
+            `Portão de segurança: ${gate.blocking.length} achado(s) crítico/alto aberto(s) (${gate.blocking
+              .slice(0, 3)
+              .map((b) => b.title)
+              .join("; ")}). Corrija e passe no reteste, ou registre o aceite de risco (justificativa + data de expiração) na aba Segurança.`,
+          );
+        }
+      }
       if (!p.testsPassing && !opts.acceptRisk) {
         throw new Error("Os testes não passaram (ou não rodaram). Para mesclar mesmo assim, marque o aceite do risco.");
       }
@@ -251,6 +275,7 @@ export class Orchestrator {
         summary: `Entrega aprovada por ${who}. ${detail}`,
         data: { by: who, note: cleanNote, acceptRisk: !p.testsPassing && !!opts.acceptRisk },
       });
+      if (this.security) await this.security.afterMerge(missionId).catch(() => null);
       const mission = await this.store.updateMission(missionId, { status: "COMPLETED", completedAt: new Date() });
       return { approval: updated, mission, resume: false };
     }
@@ -758,11 +783,31 @@ export class Orchestrator {
       return null;
     }
 
+    // Portão de segurança (Rex ataca, Bia faz a triagem). Crítico/alto aberto
+    // devolve para correção; depois de MAX_SECURITY_ROUNDS a entrega fica bloqueada.
+    let gate: GateVerdict | null = null;
+    if (this.security) {
+      const g = await this.securityGate(mission, ctx);
+      if (g === "fixing") {
+        await code.setStatus(mission.id, "IN_PROGRESS");
+        return null;
+      }
+      gate = g;
+    }
+    const securityBlocked = !!gate && gate.blocking.length > 0;
+
     // Aprovado (ou rodadas esgotadas: o usuário decide, com os riscos à vista).
     const text = await this.consolidateText(mission, tasks, ctx);
     if (text === null) return this.block(mission, ctx, "Falha na consolidação final da entrega.");
     const agentNames = [...new Set(tasks.map((t) => ctx.byId.get(t.assigneeId)?.name).filter((n): n is string => !!n)), reviewer.name, ctx.orchestrator.name];
-    const prep = await code.prepareDelivery({ missionId: mission.id, title: mission.title, summary: text, agentNames });
+    if (gate) for (const slug of ["rex", "bia"]) { const a = ctx.bySlug.get(slug); if (a && !agentNames.includes(a.name)) agentNames.push(a.name); }
+    const prep = await code.prepareDelivery({
+      missionId: mission.id,
+      title: mission.title,
+      summary: text,
+      agentNames,
+      security: gate ? { summary: gate.summary, blocked: securityBlocked } : undefined,
+    });
     await this.store.createApproval({
       missionId: mission.id,
       requestedById: ctx.orchestrator.id,
@@ -773,11 +818,25 @@ export class Orchestrator {
         : [
             verdict.approved ? `${reviewer.name} aprovou o código.` : `${reviewer.name} ainda pede ajustes após ${round} rodadas: decida com os riscos à vista.`,
             prep.testsPassing ? "Testes e build passaram." : "Os testes NÃO passaram (ou não rodaram): mesclar exige aceite explícito do risco.",
+            gate
+              ? securityBlocked
+                ? `BLOQUEADA pelo portão de segurança: ${gate.blocking.length} achado(s) crítico/alto aberto(s). Corrija e passe no reteste, ou registre o aceite de risco com justificativa e validade.`
+                : `Portão de segurança aprovado. ${gate.summary}`
+              : "",
             prep.prAvailable ? "O PR pode ser aberto no GitHub." : prep.prUnavailableReason,
           ]
             .filter(Boolean)
             .join(" "),
-      payload: { testsPassing: prep.testsPassing, reviewApproved: verdict.approved, blocked: prep.blocked, round, prAvailable: prep.prAvailable },
+      payload: {
+        testsPassing: prep.testsPassing,
+        reviewApproved: verdict.approved,
+        blocked: prep.blocked,
+        round,
+        prAvailable: prep.prAvailable,
+        securityBlocked,
+        securityScanId: gate?.scanId ?? null,
+        securityScheduled: gate?.scheduled.length ?? 0,
+      },
     });
     await this.store.addEvent({
       missionId: mission.id,
@@ -788,9 +847,142 @@ export class Orchestrator {
     return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL", result: text });
   }
 
-  /** Tarefa de correção para o engenheiro (pedida pela revisora ou pelo usuário). */
-  private async createFixTask(missionId: string, ctx: Ctx, description: string, origin: string): Promise<TaskRecord> {
-    const engineer = ctx.agents.find((a) => a.slug === "kai") ?? ctx.agents.find((a) => a.tools.includes("code_sandbox")) ?? ctx.orchestrator;
+  /**
+   * Portão de segurança de uma rodada: ferramentas automáticas → Rex ataca (e
+   * repete as explorações pendentes de reteste) → Bia faz a triagem →
+   * veredito. Com crítico/alto aberto e rodadas sobrando, cria as tarefas de
+   * correção (Kai para código, Otto para infra) e devolve "fixing".
+   */
+  private async securityGate(mission: MissionRecord, ctx: Ctx): Promise<GateVerdict | "fixing" | null> {
+    const sec = this.security!;
+    const rex = ctx.bySlug.get("rex") ?? null;
+    const bia = ctx.bySlug.get("bia") ?? null;
+    const team = [rex, bia].filter((a): a is AgentProfile => !!a);
+    for (const a of team) await this.store.setAgentStatus(a.id, "WORKING");
+    try {
+      const start = await sec.startGate({ missionId: mission.id, simulate: this.provider.isMock, rexId: rex?.id ?? null });
+      if (!start) return null;
+      await this.store.addEvent({
+        missionId: mission.id,
+        agentId: rex?.id ?? null,
+        type: "SECURITY_GATE_STARTED",
+        summary: `Portão de segurança (rodada ${start.round}): varreduras automáticas${rex ? ` e ataque do ${rex.name}` : ""}${start.retest.length ? `, com reteste de ${start.retest.length} achado(s)` : ""}.`,
+      });
+
+      // Rex: tenta explorar o que mudou, sem corrigir nada.
+      let red: RedTeamResult | null = null;
+      let redNote: string | undefined;
+      if (rex) {
+        const res = await this.call({
+          mission,
+          agent: rex,
+          kind: "REVIEW",
+          purpose: "red_team",
+          attempt: start.round,
+          prompt: redTeamPrompt({
+            missionTitle: mission.title,
+            objective: mission.objective,
+            patch: start.patch,
+            files: start.files,
+            toolReport: start.toolReport,
+            retest: start.retest,
+            target: start.target,
+          }),
+          hints: { patch: start.patch, retest: start.retest, deep: false, files: start.files },
+        });
+        try {
+          red = res.ok ? parseRedTeam(res.text) : null;
+        } catch {
+          red = null;
+        }
+        if (!red) redNote = res.ok ? "Rex devolveu formato inválido." : `Rex não concluiu: ${res.error}`;
+      } else redNote = "Agente Rex não cadastrado: só as ferramentas automáticas rodaram.";
+      await sec.recordRedTeam({ scanId: start.scanId, result: red, note: redNote, rexId: rex?.id ?? null });
+
+      // Bia: confirma ou descarta (com justificativa), define severidade, dono e prazo.
+      const items = await sec.untriaged(start.scanId);
+      let triage: TriageResult | null = null;
+      let triageNote: string | undefined;
+      if (items.length && bia) {
+        const res = await this.call({
+          mission,
+          agent: bia,
+          kind: "REVIEW",
+          purpose: "triage",
+          attempt: start.round,
+          prompt: triagePrompt({ scope: `missão "${mission.title}"`, items }),
+          hints: { items },
+        });
+        try {
+          triage = res.ok ? parseTriage(res.text) : null;
+        } catch {
+          triage = null;
+        }
+        if (!triage) triageNote = res.ok ? "Bia devolveu formato inválido: achados ficam como abertos." : `Triagem não concluída: ${res.error}`;
+      } else if (items.length) triageNote = "Agente Bia não cadastrada: achados ficam como abertos, com a severidade das ferramentas.";
+      if (items.length) {
+        await sec.applyTriage({
+          scanId: start.scanId,
+          result: triage,
+          note: triageNote,
+          biaId: bia?.id ?? null,
+          owners: { kai: ctx.bySlug.get("kai")?.id ?? null, otto: ctx.bySlug.get("otto")?.id ?? null },
+        });
+      }
+
+      const verdict = await sec.finishGate(start.scanId);
+      const reporter = bia ?? rex ?? ctx.orchestrator;
+      await this.store.addMessage({
+        missionId: mission.id,
+        fromAgentId: reporter.id,
+        toAgentId: ctx.orchestrator.id,
+        kind: "REVIEW",
+        content: `Portão de segurança (rodada ${start.round}): ${verdict.summary}`,
+      });
+      await this.store.addEvent({
+        missionId: mission.id,
+        agentId: reporter.id,
+        type: verdict.blocking.length ? "SECURITY_GATE_BLOCKED" : "SECURITY_GATE_PASSED",
+        summary: verdict.blocking.length
+          ? `Portão de segurança: ${verdict.blocking.length} achado(s) crítico/alto aberto(s) (${verdict.blocking.map((b) => `${SEVERITY_LABEL[b.severity]}: ${b.title}`).slice(0, 3).join("; ")}).`
+          : `Portão de segurança aprovado (rodada ${start.round}).`,
+      });
+
+      if (!verdict.blocking.length || !start.autoFix) return verdict;
+
+      // Devolve para correção: uma tarefa por responsável, com a recomendação da Bia.
+      const groups = new Map<string, GateItem[]>();
+      for (const item of verdict.blocking) {
+        const ownerId = item.assigneeId ?? ctx.bySlug.get(ownerFor(item.category))?.id ?? ctx.bySlug.get("kai")?.id ?? ctx.orchestrator.id;
+        groups.set(ownerId, [...(groups.get(ownerId) ?? []), item]);
+      }
+      for (const [ownerId, list] of groups) {
+        const owner = ctx.byId.get(ownerId) ?? null;
+        const task = await this.createFixTask(
+          mission.id,
+          ctx,
+          [
+            `[segurança] Correções pedidas pela ${bia?.name ?? "Blue Team"} após o ataque do ${rex?.name ?? "Red Team"} (rodada ${start.round}):`,
+            ...list.map((i) => `- [segurança] ${SEVERITY_LABEL[i.severity]} · ${i.title} (${i.location})${i.cwe ? ` · ${i.cwe}` : ""}`),
+            "Corrija na causa, adicione teste de regressão e não altere o escopo da missão. O Rex vai repetir a mesma exploração no reteste.",
+          ].join("\n"),
+          `segurança, rodada ${start.round}`,
+          owner,
+        );
+        await sec.markInFix(
+          list.map((i) => i.id),
+          task.id,
+        );
+      }
+      return "fixing";
+    } finally {
+      for (const a of team) await this.store.setAgentStatus(a.id, "ONLINE");
+    }
+  }
+
+  /** Tarefa de correção (pedida pela revisora, pela Bia ou pelo usuário). Padrão: o engenheiro. */
+  private async createFixTask(missionId: string, ctx: Ctx, description: string, origin: string, assignee: AgentProfile | null = null): Promise<TaskRecord> {
+    const engineer = assignee ?? ctx.agents.find((a) => a.slug === "kai") ?? ctx.agents.find((a) => a.tools.includes("code_sandbox")) ?? ctx.orchestrator;
     const existing = await this.store.listTasks(missionId);
     const n = existing.filter((t) => /^F\d+$/.test(t.key)).length + 1;
     const [task] = await this.store.createTasks(missionId, [

@@ -86,7 +86,7 @@ Aba **Logs** do serviço `app`. Você deve ver:
 [entrypoint] Aplicando migrations (prisma migrate deploy)...
 All migrations have been successfully applied.
 [entrypoint] RUN_SEED=true: criando/atualizando dados iniciais (idempotente)...
-[seed] ok: 7 departamentos, 7 agentes, 10 ferramentas.
+[seed] ok: 8 departamentos, 9 agentes, 11 ferramentas.
 [seed] admin: usuário voce@suaempresa.com criado. Depois do primeiro acesso, remova ADMIN_PASSWORD do ambiente.
 [entrypoint] Iniciando AgentHub em 0.0.0.0:3000
 ```
@@ -136,6 +136,59 @@ O executor de comandos roda **apenas** os comandos cadastrados no repositório (
 Mesmo assim, ele fica **desligado por padrão** (`WORKSPACE_EXEC_ENABLED=false`), porque o comando roda no mesmo container e com o mesmo usuário do AgentHub: um código malicioso poderia, por exemplo, ler variáveis de outros processos do container em `/proc`. Com ele desligado, os comandos aparecem como “não executado” e o merge exige o seu aceite explícito do risco (os checks do GitHub Actions continuam aparecendo no PR).
 
 Para ligar com isolamento de verdade, rode os testes num serviço separado (um container “runner” sem segredos, sem acesso ao banco e com rede restrita) ou deixe a execução no GitHub Actions do repositório. Só use `WORKSPACE_EXEC_ENABLED=true` neste container se confiar no código e entender esse risco.
+
+## Segurança: Rex (Red Team) e Bia (Blue Team)
+
+### Atualizando uma instalação existente
+A migration `20261223090000_security` cria as tabelas de segurança no próximo deploy (só acrescenta). Para os agentes **Rex** e **Bia** aparecerem no escritório e no organograma, rode o seed uma vez: `RUN_SEED=true` + deploy (e depois volte para `false`), ou `node prisma/seed.mjs` no **Console**.
+
+### Variáveis novas (todas opcionais)
+
+```env
+# Agendador dos testes regulares (fuso America/Sao_Paulo). Padrão: ligado.
+SECURITY_SCHEDULER_ENABLED=true
+# De quanto em quanto tempo ele confere se há teste vencido (ms, mín. 15000). Padrão 60000.
+SECURITY_SCHEDULER_INTERVAL_MS=60000
+# false = não tenta rodar Gitleaks/Semgrep/OSV-Scanner/Trivy/Hadolint/Checkov (só as verificações embutidas).
+SECURITY_EXTERNAL_TOOLS=true
+# Timeout por ferramenta externa (ms, máx. 900000). Padrão 180000.
+SECURITY_TOOL_TIMEOUT_MS=180000
+# Regras do Semgrep (padrão p/default; exige rede para baixar o pacote de regras).
+SEMGREP_RULES=p/default
+# true = consulta a base pública OSV.dev (só nomes e versões das dependências saem do servidor). Padrão: desligado.
+SECURITY_OSV_API=false
+```
+
+### Onde roda (serviço e volume)
+- **Padrão: dentro do serviço `app`.** O agendador sobe junto com o servidor (`src/instrumentation.ts`) e usa o mesmo volume `/data/workspaces` (a cópia temporária de cada varredura fica em `/data/workspaces/security/<id>` e é apagada no fim). Cada agenda é "travada" no banco antes de rodar, então duas réplicas nunca executam o mesmo teste.
+- **Opcional: serviço `worker` separado** (recomendado se você instalar as ferramentas externas, que pesam CPU/memória):
+  1. **+ Service → App**, nome `worker`, mesmo repositório e mesmo `Dockerfile` (ou a imagem estendida abaixo), **sem domínio**.
+  2. Mesmas variáveis do `app` (`DATABASE_URL`, provedor de IA, `GITHUB_TOKEN` se usar), com `SECURITY_SCHEDULER_ENABLED=true` e `RUN_SEED=false`.
+  3. No serviço `app`, defina `SECURITY_SCHEDULER_ENABLED=false` (os botões "Rodar agora" continuam rodando no `app`).
+  4. **Mounts**: monte o mesmo diretório nos dois serviços em `/data/workspaces` (use um *Bind Mount* com o mesmo caminho do host, ex.: `/etc/easypanel/projects/agenthub/workspaces`, porque volumes nomeados não são compartilhados entre serviços).
+  5. Defina limites de **CPU/memória** do `worker` na aba **Resources** (ex.: 1 vCPU, 1 GB).
+
+### Ferramentas abertas (opcionais)
+Sem nada instalado, o portão roda as **verificações embutidas** (segredos, SAST com CWE e prompt injection, dependências sem versão fixa/sem lockfile, SBOM CycloneDX, licenças, Dockerfile/compose/GitHub Actions e DAST passivo nos alvos autorizados) e o relatório lista cada ferramenta externa como **"não instalada"**. Para ativá-las, estenda a imagem (ex.: num `Dockerfile.security` usado pelo `worker`):
+
+```dockerfile
+FROM <imagem do app>
+USER root
+RUN apk add --no-cache python3 py3-pip curl \
+ && pip install --no-cache-dir --break-system-packages semgrep checkov \
+ && curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin \
+ && curl -sSfL -o /usr/local/bin/hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64 && chmod +x /usr/local/bin/hadolint
+# gitleaks e osv-scanner: baixe o binário da página de releases de cada projeto (Linux x64) para /usr/local/bin
+USER nextjs
+```
+
+Confira as versões e os checksums nas páginas oficiais antes de usar. O OWASP ZAP (varredura ativa) não está integrado nesta versão: o teste semanal roda o DAST passivo do AgentHub (headers, cookies, TLS, `/.env` e `/.git` expostos) e o relatório diz isso.
+
+### Isolamento
+- As ferramentas rodam sem shell, com **ambiente limpo** (nenhuma variável do AgentHub: nada de `DATABASE_URL`, `GITHUB_TOKEN` ou chaves de IA), numa pasta própria da varredura, com timeout e limite de saída.
+- O teste dinâmico só acessa URLs da lista **Segurança → Alvos autorizados** do projeto (só `http/https`, sem credenciais na URL), apenas com `GET` e sondas mínimas; nunca sites de terceiros. Cada execução fica registrada no histórico.
+- Evidências são sempre mascaradas; o Rex usa provas de conceito seguras (ex.: `alert(document.domain)`), sem exfiltrar nada.
+- Rex e Bia usam a IA só para análise, triagem e relatório, dentro do limite de custo da missão; o conteúdo do repositório é tratado como **não confiável** (tentativas de prompt injection viram achado).
 
 ## Backups
 Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino S3-compatível).

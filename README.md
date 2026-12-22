@@ -15,6 +15,8 @@
 | Mia | Analista de Dados | Dados | análise de dados, ler docs |
 | Vera | QA / Revisora | Qualidade | ler docs |
 | Otto | Operações / Executor | Operações | ler docs + **ferramentas sensíveis** (enviar mensagem, publicar, pagar, apagar dados, comando no servidor) |
+| Rex | Red Team / Segurança ofensiva | Segurança | varredura de segurança, ler docs (ataca e prova; não corrige código) |
+| Bia | Blue Team / Segurança defensiva | Segurança | varredura de segurança, ler docs, gravar memória (triagem, correção, reteste) |
 
 Os dados iniciais ficam em [prisma/seed-data.json](prisma/seed-data.json). Para adicionar agentes, departamentos ou ferramentas, edite esse arquivo e rode o seed de novo. Ele é idempotente: faz upsert por `slug` e não duplica nada.
 
@@ -44,7 +46,8 @@ npm run dev                      # http://localhost:3000
 ### Testes e verificação
 
 ```bash
-npm test          # Vitest: orquestração, permissões, aprovações, limites, login, datas, escritório
+npm test          # Vitest: orquestração, permissões, aprovações, limites, login, datas, escritório, segurança
+npx vitest run tests/security.test.ts   # só o portão de segurança (Rex/Bia, aceite de risco, agenda)
 npm run typecheck
 npm run build     # build de produção (standalone)
 ```
@@ -77,6 +80,9 @@ src/
   code/                    entrega de código: workspace no disco, diff (Myers), .zip/.patch,
                            GitHub (REST), validação de caminhos, varredura de segredos,
                            comandos permitidos, entrega simulada
+  security/                portão Red/Blue Team: scanners (embutidos e externos), Rex/Bia (IA),
+                           achados com impressão digital e reteste, aceite de risco, agenda,
+                           relatório; instrumentation.ts liga o agendador
   persistence/
     store.ts               interface Store (porta de persistência)
     prisma-store.ts        implementação PostgreSQL/Prisma
@@ -106,7 +112,8 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Entregas** (`/entregas`): todas as entregas de código com status, missão, repositório, branch, testes e PR. Selo no menu quando há entrega em revisão ou aguardando você.
 - **Repositórios** (`/repositorios`): conectar repositório do GitHub ou criar projeto novo, com a lista de comandos permitidos de teste/build. Com `GITHUB_TOKEN` configurado, os repositórios que o token enxerga aparecem numa lista com busca (e as branches para escolher a base); também dá para digitar `owner/repo` manualmente.
 - **Quadro de tarefas** (`/tarefas`): kanban (a fazer, fazendo, em revisão, aguardando aprovação, concluído), com filtros por missão, status e responsável (ficam na URL).
-- **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico.
+- **Segurança** (`/seguranca`): painel do Red Team / Blue Team. Veja [Segurança: Rex e Bia](#segurança-rex-red-team-e-bia-blue-team).
+- **Aprovações** (`/aprovacoes`): decisões pendentes com motivo, botões aprovar/recusar e histórico, mais os avisos de segurança que pedem atenção.
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
 
 ## Login e segurança
@@ -236,6 +243,47 @@ Missões de desenvolvimento entregam **código revisável**, não só texto. Ao 
 
 A Vera devolve a 1ª versão do Kai, ele acrescenta os testes, e os comandos aparecem como passando (marcados SIMULADO). O preview e os downloads são reais. É um projeto de verdade: com `WORKSPACE_EXEC_ENABLED=true`, os comandos rodam de fato, e o teste automatizado `tests/code-delivery.test.ts` faz isso.
 
+## Segurança: Rex (Red Team) e Bia (Blue Team)
+
+**Rex** ataca e prova (não corrige código). **Bia** faz a triagem, define a correção e o hardening, escreve o teste de regressão e valida o reteste; ela trabalha com o **Kai** (código) e o **Otto** (infra). A **Vera** continua como QA funcional.
+
+**Portão obrigatório antes da entrega** (toda missão com repositório):
+
+1. Kai termina → Vera revisa (testes, build, diff).
+2. **Varreduras automáticas:** segredos, SAST (com regras de prompt injection), dependências + licenças + **SBOM CycloneDX**, container/IaC/CI. Usa Gitleaks, Semgrep, OSV-Scanner, Trivy, Hadolint e Checkov **se estiverem instalados**; as verificações embutidas do AgentHub rodam sempre. O relatório diz exatamente o que rodou e o que não está instalado.
+3. **Rex ataca** o diff no workspace isolado/preview: autenticação/sessão, IDOR, injeção, XSS, CSRF, SSRF, upload, path traversal, rate limit, headers, exposição de dados e prompt injection (exfiltrar segredos, sair do workspace, agir sem aprovação). Provas de conceito seguras e evidência mascarada.
+4. **Bia faz a triagem:** confirma ou descarta (falso positivo sempre com justificativa), severidade com CWE/CVSS, correção, prazo e responsável. Crítico/alto vira tarefa `[segurança]` para o Kai (código) ou o Otto (infra).
+5. **Correção → reteste:** a Vera revisa de novo, as varreduras rodam de novo e o Rex repete a mesma exploração. Um achado só fecha com o reteste passando. Até 3 rodadas automáticas.
+6. Só então a entrega chega a você, com o **relatório de segurança** (aba **Segurança** da entrega, no PR e na aprovação).
+
+**Regra do portão**
+
+- Achado **crítico ou alto aberto bloqueia** merge, download dos artefatos, abertura do PR e deploy.
+- Destrava com **correção + reteste aprovado**, ou com **aceite de risco explícito**: justificativa (mín. 10 caracteres) e data de expiração (máx. 90 dias), registrados com seu e-mail. **Depois da data, o bloqueio volta sozinho** (e gera um aviso).
+- **Médio e baixo** seguem com tarefa e prazo de correção visíveis na entrega (padrão: médio 14 dias, baixo 30).
+
+**Testes regulares** (por projeto, fuso America/Sao_Paulo, editáveis em **Segurança → Testes regulares**):
+
+| Frequência | Padrão | O que roda |
+|---|---|---|
+| Por entrega/PR | sempre | o portão completo acima |
+| Diário | todo dia às 03:00 | segredos, dependências novas vulneráveis e licenças; crítico abre uma missão de correção (esperando sua aprovação) e avisa |
+| Semanal | domingo às 04:00 | DAST passivo no alvo autorizado: headers, cookies, TLS e superfície exposta |
+| Mensal | dia 1 às 05:00 | exercício mais profundo do Rex + relatório e plano de correção da Bia |
+| Por release | depois de cada merge | checagem final (e reteste do que a missão corrigiu) |
+
+Há botão **Rodar testes de segurança agora** por projeto (e **Checagem de release**) e por entrega (aba Segurança). Histórico de execuções e próxima execução ficam visíveis no painel.
+
+**Painel `/seguranca`:** visão por projeto (score, status, abertos por severidade, tendência, próximas execuções), avisos, lista de achados com filtros (projeto, severidade, status, responsável) e detalhe com evidência mascarada, impacto, recomendação da Bia, prazo e histórico. Cada execução mostra ferramentas, duração, escopo testado e log, e exporta o relatório em **Markdown** ou **PDF** (versão para impressão) e o **SBOM**.
+
+**Avisos:** achado crítico/alto novo, teste regular bloqueado ou com erro e aceite de risco vencido criam um aviso no app (selo no menu **Segurança** e bloco em **Aprovações**), sem repetir o aviso do mesmo achado enquanto nada mudar.
+
+**No escritório**, Rex e Bia ficam numa ala de Segurança anexa à direita, lado a lado (lado vermelho e lado azul, discretos). Rex tem o quadro de ameaças e prefere o café; Bia tem o painel de monitoramento e prefere a janela. Durante uma varredura os dois ficam sentados, com a tela e o quadro em atividade.
+
+**Isolamento:** as ferramentas rodam sem shell, com ambiente limpo (nenhuma variável/segredo do AgentHub), timeout e limite de saída; o teste dinâmico só acessa os **alvos autorizados** do projeto (allow-list), nunca sites de terceiros, e cada execução é registrada. Detalhes, variáveis e o serviço `worker` opcional: [docs/deploy-easypanel.md](docs/deploy-easypanel.md#segurança-rex-red-team-e-bia-blue-team).
+
+**Modo simulação:** a entrega de exemplo passa pelo ciclo completo. O Rex encontra um **XSS alto** real no código de exemplo, a Bia confirma, o Kai corrige (com teste de regressão) e o reteste fecha o achado; um **médio** (CSP ausente no preview) fica agendado para o Otto; e um segredo de documentação é descartado pela Bia como **falso positivo**. Tudo marcado como SIMULAÇÃO.
+
 ## Componentes de formulário
 
 Nenhum `<select>` ou `<input type="date">` nativo: [src/components/form/](src/components/form/) tem `Select`, `DatePicker` (pt-BR, `dd/mm/aaaa`, hoje e selecionado destacados, Limpar/Hoje, mín./máx.), `DropdownMenu`, `Checkbox` e `RadioCard`. Todos funcionam pelo teclado, seguem os padrões ARIA (combobox/listbox, grid, menu), abrem num portal que vira para cima quando falta espaço e fecham com Esc ou clique fora. Os valores continuam os mesmos para o formulário (input oculto com o `name`; datas em `yyyy-mm-dd`).
@@ -264,6 +312,12 @@ Todas as rotas exigem sessão, exceto `/api/health`, `/api/auth/login` e `/api/p
 | GET | `/api/deliveries/:id/file?path=` | conteúdo de um arquivo do workspace (somente leitura) |
 | GET | `/api/deliveries/:id/tests/:runId` | log completo de um comando |
 | POST | `/api/deliveries/demo` | modo simulação: cria e roda a entrega de exemplo |
+| POST | `/api/security/scans` | `{ "repositoryId" \| "workspaceId", "kind"?: "MANUAL" \| "RELEASE" }`: roda os testes de segurança agora (em segundo plano) |
+| GET | `/api/security/scans/:id/report.md\|sbom.json` | relatório em Markdown / SBOM CycloneDX |
+| POST | `/api/security/findings/:id` | `{ "action": "accept_risk", "justification", "until": "AAAA-MM-DD" }`, `{ "action": "false_positive", "justification" }` ou `{ "action": "reopen" }` |
+| PATCH | `/api/security/schedules/:id` | `{ enabled?, hour?, minute?, weekday?, monthDay? }` |
+| POST/DELETE | `/api/security/targets` · `/api/security/targets/:id` | autoriza / remove alvo do teste dinâmico |
+| POST | `/api/security/alerts/:id` | marca aviso como visto (`all` = todos) |
 
 ## Como funciona o mock
 
@@ -312,6 +366,12 @@ Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) já pede
 | `WORKSPACE_ROOT` | não | `./.workspaces` (imagem: `/data/workspaces`) | Pasta dos workspaces. No Easypanel, monte um volume persistente nela. |
 | `WORKSPACE_EXEC_ENABLED` | não | `false` | `true` executa de verdade os comandos permitidos neste container (veja os riscos no guia de deploy). |
 | `WORKSPACE_EXEC_TIMEOUT_MS` | não | `120000` | Tempo máximo de cada comando de teste/build. |
+| `SECURITY_SCHEDULER_ENABLED` | não | `true` | `false` desliga o agendador dos testes regulares neste serviço (ex.: quando há um `worker`). |
+| `SECURITY_SCHEDULER_INTERVAL_MS` | não | `60000` | De quanto em quanto tempo o agendador procura testes vencidos. |
+| `SECURITY_EXTERNAL_TOOLS` | não | `true` | `false` não tenta rodar as ferramentas externas (só as verificações embutidas). |
+| `SECURITY_TOOL_TIMEOUT_MS` | não | `180000` | Timeout de cada ferramenta externa. |
+| `SEMGREP_RULES` | não | `p/default` | Regras do Semgrep. |
+| `SECURITY_OSV_API` | não | `false` | `true` consulta a base OSV.dev (envia só nomes e versões das dependências). |
 
 Nenhum segredo fica no código, no repositório ou na imagem. Os valores vêm do ambiente ([.env.example](.env.example) documenta todos).
 

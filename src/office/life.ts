@@ -9,7 +9,7 @@
 // Um relógio interno avança com o tempo real, mas com passo limitado: com a aba
 // oculta nada acontece e, ao voltar, cada um continua de onde estava.
 import type { DayPhase } from "./daycycle";
-import type { Cell, Pt, RoomSlot } from "./geometry";
+import { floorAreas, type Cell, type Pt, type RoomSlot } from "./geometry";
 import {
   ACTIVITY_DURATION,
   CALLED_BACK_PACE,
@@ -152,7 +152,7 @@ export class OfficeLife {
 
   constructor(opts: { rooms: RoomSlot[]; freeCells: Cell[]; agents: LifeAgentIn[]; seed?: number }) {
     this.furniture = allFurniture(opts.rooms, opts.freeCells);
-    this.map = buildWalkMap(this.furniture);
+    this.map = buildWalkMap(this.furniture, floorAreas(opts.rooms));
     this.pois = buildPois(opts.rooms, opts.freeCells).map((p) => ({ ...p, slots: p.slots.filter((s) => isFree(this.map, s.from)) })).filter((p) => p.slots.length);
     this.meets = this.findMeetSpots(opts.rooms);
     const seed = opts.seed ?? 1;
@@ -764,12 +764,12 @@ export class OfficeLife {
 
   /** Pares de células livres e visíveis, fora das salas, um tile de distância. */
   private findMeetSpots(rooms: RoomSlot[]): MeetSpot[] {
-    const n = this.map.n;
+    const n = this.map.n * this.map.h;
     const inRoom = (p: Pt) => rooms.some((r) => p.x > r.rect.x0 - 0.3 && p.x < r.rect.x1 + 0.3 && p.y > r.rect.y0 - 0.3 && p.y < r.rect.y1 + 0.3);
     const poiCells = new Set(this.pois.flatMap((p) => p.slots.map((s) => cellIndex(s.from))));
     const ok = (p: Pt) => isFree(this.map, p) && this.map.cost[cellIndex(p)] === 0 && !inRoom(p) && !poiCells.has(cellIndex(p));
     const out: MeetSpot[] = [];
-    for (let k = 0; k < n * n; k++) {
+    for (let k = 0; k < n; k++) {
       const a = cellCenter(k);
       const b = { x: a.x + 1, y: a.y };
       if (!ok(a) || !ok(b)) continue;

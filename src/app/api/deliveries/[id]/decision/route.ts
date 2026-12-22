@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isResponse, requireApiUser } from "@/auth/guard";
 import { getOrchestrator, runInBackground } from "@/lib/runtime";
 import { prisma } from "@/persistence/db";
+import { releaseCheckAfterMerge } from "@/security/delivery-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const r = await getOrchestrator().decideApproval(approval.id, action === "merge" ? "APPROVED" : "REJECTED", note, user.email, { action, acceptRisk });
     if (r.resume) runInBackground(r.mission.id);
+    if (action === "merge") await releaseCheckAfterMerge(r.mission.id);
     return NextResponse.json({ missionStatus: r.mission.status, resumed: r.resume });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 409 });

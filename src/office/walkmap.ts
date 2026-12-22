@@ -2,20 +2,23 @@
 // Bloqueios vêm de scene-config (as mesmas caixas usadas no desenho). Os
 // movimentos são só nos eixos da grade, que na tela isométrica são as 4
 // diagonais; uma penalidade por curva gera trajetos com retas longas.
-import type { Pt } from "./geometry";
-import { centerOf, FURNITURE_PAD, GRID_N, GRID_RES, type Box, type Furniture } from "./scene-config";
+import { PLATFORM_FLOOR, type Pt, type RoomRect } from "./geometry";
+import { centerOf, FURNITURE_PAD, GRID_H, GRID_RES, GRID_W, type Box, type Furniture } from "./scene-config";
 
 export interface WalkMap {
+  /** largura da grade (células) */
   n: number;
+  /** altura da grade (células) */
+  h: number;
   /** 1 = livre */
   free: Uint8Array;
   /** custo extra das células escondidas atrás de paredes altas (preferir rotas visíveis) */
   cost: Float32Array;
 }
 
-const idx = (i: number, j: number) => j * GRID_N + i;
+const idx = (i: number, j: number) => j * GRID_W + i;
 export const cellIndex = (p: Pt) => idx(Math.floor(p.x * GRID_RES), Math.floor(p.y * GRID_RES));
-export const cellCenter = (k: number): Pt => ({ x: centerOf(k % GRID_N), y: centerOf(Math.floor(k / GRID_N)) });
+export const cellCenter = (k: number): Pt => ({ x: centerOf(k % GRID_W), y: centerOf(Math.floor(k / GRID_W)) });
 
 function overlaps(a: Box, b: Box): boolean {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
@@ -39,17 +42,22 @@ function behindWall(p: Pt, w: Box): number {
   return x >= w.x0 && x <= w.x1 ? d : Infinity;
 }
 
-export function buildWalkMap(furniture: Furniture[]): WalkMap {
-  const free = new Uint8Array(GRID_N * GRID_N);
-  const cost = new Float32Array(GRID_N * GRID_N);
+/**
+ * Monta a grade. `areas`: pisos caminháveis (padrão: só a plataforma 24×24);
+ * células fora deles ficam bloqueadas.
+ */
+export function buildWalkMap(furniture: Furniture[], areas: RoomRect[] = [PLATFORM_FLOOR]): WalkMap {
+  const free = new Uint8Array(GRID_W * GRID_H);
+  const cost = new Float32Array(GRID_W * GRID_H);
   const half = 0.5 / GRID_RES;
   const blocks = furniture.filter((f) => f.blocks).map((f) => ({ ...f.box, x0: f.box.x0 - FURNITURE_PAD, y0: f.box.y0 - FURNITURE_PAD, x1: f.box.x1 + FURNITURE_PAD, y1: f.box.y1 + FURNITURE_PAD }));
   const walls = furniture.filter((f) => f.kind === "wallL" || f.kind === "wallR").map((f) => f.box);
-  for (let j = 0; j < GRID_N; j++) {
-    for (let i = 0; i < GRID_N; i++) {
+  const onFloor = (p: Pt) => areas.some((a) => p.x > a.x0 && p.x < a.x1 && p.y > a.y0 && p.y < a.y1);
+  for (let j = 0; j < GRID_H; j++) {
+    for (let i = 0; i < GRID_W; i++) {
       const c = { x: centerOf(i), y: centerOf(j) };
       const cellBox = { x0: c.x - half, y0: c.y - half, x1: c.x + half, y1: c.y + half };
-      const ok = !blocks.some((b) => overlaps(cellBox, b));
+      const ok = onFloor(c) && !blocks.some((b) => overlaps(cellBox, b));
       free[idx(i, j)] = ok ? 1 : 0;
       let d = Infinity;
       for (const w of walls) d = Math.min(d, behindWall(c, w));
@@ -57,13 +65,13 @@ export function buildWalkMap(furniture: Furniture[]): WalkMap {
       cost[idx(i, j)] = d < 1.6 ? 2.5 : d < 2.6 ? 0.8 : 0;
     }
   }
-  return { n: GRID_N, free, cost };
+  return { n: GRID_W, h: GRID_H, free, cost };
 }
 
 export function isFree(map: WalkMap, p: Pt): boolean {
   const i = Math.floor(p.x * GRID_RES);
   const j = Math.floor(p.y * GRID_RES);
-  if (i < 0 || j < 0 || i >= map.n || j >= map.n) return false;
+  if (i < 0 || j < 0 || i >= map.n || j >= map.h) return false;
   return map.free[idx(i, j)] === 1;
 }
 
@@ -130,13 +138,14 @@ class Heap {
  */
 export function findPath(map: WalkMap, from: Pt, to: Pt, avoid?: Set<number>): Pt[] | null {
   const N = map.n;
+  const M = map.h;
   const si = Math.floor(from.x * GRID_RES);
   const sj = Math.floor(from.y * GRID_RES);
   const ti = Math.floor(to.x * GRID_RES);
   const tj = Math.floor(to.y * GRID_RES);
-  if (ti < 0 || tj < 0 || ti >= N || tj >= N || !map.free[idx(ti, tj)]) return null;
+  if (ti < 0 || tj < 0 || ti >= N || tj >= M || !map.free[idx(ti, tj)]) return null;
   if (si === ti && sj === tj) return [];
-  const S = N * N;
+  const S = N * M;
   // estado = célula * 4 + direção de chegada
   const g = new Float32Array(S * 4).fill(Infinity);
   const prev = new Int32Array(S * 4).fill(-1);
@@ -162,7 +171,7 @@ export function findPath(map: WalkMap, from: Pt, to: Pt, avoid?: Set<number>): P
     for (let d = 0; d < 4; d++) {
       const ni = ci + DIRS[d][0];
       const nj = cj + DIRS[d][1];
-      if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+      if (ni < 0 || nj < 0 || ni >= N || nj >= M) continue;
       const nc = idx(ni, nj);
       if (!map.free[nc]) continue;
       if (avoid?.has(nc) && !(ni === ti && nj === tj)) continue;

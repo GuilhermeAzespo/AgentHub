@@ -118,7 +118,8 @@ No renderizador, piso, luz e sombras vão numa passada de chão; móveis são pr
 | `BUDGET` | custo ou tokens ≥ limite | limite × 1,5 e retoma | missão FAILED |
 | `ITERATION_LIMIT` | iterações ≥ máximo | + iterações e retoma | missão FAILED |
 | `BLOCKED` | plano inválido, tarefas esgotaram tentativas, erro inesperado | tenta de novo as tarefas com falha (ou replaneja) | missão FAILED |
-| `MERGE` | entrega de código revisada pela Vera | **mesclar** (exige testes passando ou aceite do risco) → COMPLETED | **pedir ajustes** (vira tarefa `F<n>` do Kai, retoma) ou **rejeitar** (CANCELLED) |
+| `MERGE` | entrega de código revisada pela Vera e pelo portão de segurança | **mesclar** (exige testes passando ou aceite do risco, e nenhum crítico/alto aberto) → COMPLETED + checagem de release | **pedir ajustes** (vira tarefa `F<n>` do Kai, retoma) ou **rejeitar** (CANCELLED) |
+| `SECURITY_FIX` | teste regular achou crítico/alto (Bia abre a missão de correção com a tarefa pronta) | cria o workspace e a missão roda (Kai/Otto corrigem → Vera → portão) | missão cancelada; achados seguem abertos no painel |
 
 Depois de decidida a última aprovação pendente, a missão vai para `PAUSED` e a API a retoma automaticamente.
 
@@ -132,9 +133,23 @@ Depois de decidida a última aprovação pendente, a missão vai para `PAUSED` e
  tudo DONE ─▶ finishCode
      ├─ Vera: runChecks (comandos permitidos; real / simulado / "não executado") + revisão do diff
      ├─ ajustes ou teste falhando (até 3 rodadas) ─▶ tarefa F<n> para o Kai ─▶ volta ao loop
-     └─ aprovado ─▶ Atlas consolida ─▶ prepareDelivery (varredura, .zip/.patch, texto do PR)
-                    ─▶ aprovação MERGE ─▶ AWAITING_APPROVAL
+     ├─ portão de segurança (SecurityPort):
+     │    startGate (ferramentas) → Rex (red_team) → recordRedTeam → Bia (triage) → applyTriage → finishGate
+     │    crítico/alto aberto e rodada ≤ 3 ─▶ tarefa [segurança] F<n> para Kai (código) / Otto (infra)
+     │                                        ─▶ markInFix ─▶ volta ao loop (Vera → portão = reteste)
+     └─ aprovado ─▶ Atlas consolida ─▶ prepareDelivery (varredura, .zip/.patch só sem bloqueio,
+                    texto do PR com o relatório de segurança) ─▶ aprovação MERGE ─▶ AWAITING_APPROVAL
+ merge ─▶ gateStatus ao vivo (aceite de risco vencido volta a bloquear) ─▶ afterMerge ─▶ checagem de release
 ```
+
+### Segurança (Red Team / Blue Team)
+
+O motor fala com o portão só pela porta `SecurityPort` ([src/security/port.ts](../src/security/port.ts)); `PrismaSecurity` ([src/security/service.ts](../src/security/service.ts)) implementa com Prisma e as ferramentas, e os testes usam uma versão em memória.
+
+- **Modelos:** `SecurityScan` (execução: tipo, gatilho, ferramentas, escopo, log, SBOM, custo), `SecurityFinding` (achado com impressão digital, severidade, CWE/CVSS, evidência mascarada, dono, prazo, tarefa de correção, retestes, aceite de risco com validade, histórico), `SecuritySchedule` (diário/semanal/mensal por projeto, `nextRunAt`, trava `lockedUntil`), `SecurityTarget` (allow-list do DAST) e `SecurityAlert` (aviso com `dedupeKey` única: sem repetir o mesmo aviso sem mudança). Ligados a missão, workspace (entrega), repositório e agentes (Rex/Bia via eventos e execuções; Kai/Otto como responsáveis). Tarefas e aprovações existentes são reaproveitadas (`Task` de correção, `Approval` `MERGE`/`SECURITY_FIX`).
+- **Deduplicação e reteste:** a impressão digital ignora o número da linha. Achado de ferramenta que não aparece mais numa execução em que a ferramenta rodou vira `FIXED`; achado do Rex fecha só quando ele repete a exploração e ela não reproduz. Ainda presente no reteste: volta a `OPEN` e conta mais um reteste.
+- **Execuções fora da missão** ([src/security/runner.ts](../src/security/runner.ts)): "Rodar agora", checagem de release e o agendador (iniciado em `src/instrumentation.ts`, 1 por processo, trava por agenda no banco). Teste regular com crítico/alto abre uma missão de correção que espera a aprovação `SECURITY_FIX`.
+- **Ferramentas** ([src/security/scanners/](../src/security/scanners/)): embutidas sempre; Gitleaks, Semgrep, OSV-Scanner, Trivy, Hadolint e Checkov quando instaladas (senão aparecem como "não instaladas" no relatório); DAST passivo só nos alvos autorizados.
 
 O motor conversa com a entrega só pela porta `CodeDeliveryPort` ([src/code/port.ts](../src/code/port.ts)). Em produção, `PrismaCodeDelivery` ([src/code/delivery.ts](../src/code/delivery.ts)) usa Prisma, o disco (`WorkspaceFS`) e a API REST do GitHub (`GitHubClient`, sem `git` na imagem e com o token só no cabeçalho). Nos testes, uma implementação em memória exercita o fluxo completo. O diff é gerado com Myers ([src/code/diff.ts](../src/code/diff.ts)); o `.zip` e a leitura do tarball usam só `zlib` do Node.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignRooms } from "@/office/geometry";
+import { assignRooms, floorAreas } from "@/office/geometry";
 import { OfficeLife, needOf, type LifeAgentIn } from "@/office/life";
 import { allFurniture, buildPois, seatOf, standOf } from "@/office/scene-config";
 import { buildWalkMap, cellIndex, findPath, isFree } from "@/office/walkmap";
@@ -14,9 +14,9 @@ const team: LifeAgentIn[] = seed.agents.map((a) => ({
   isOrchestrator: a.isOrchestrator,
   isReviewer: a.isReviewer,
 }));
-const layout = assignRooms(team.map((a) => ({ id: a.id, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })));
+const layout = assignRooms(team.map((a) => ({ id: a.id, slug: a.slug, isOrchestrator: a.isOrchestrator, departmentSlug: a.departmentSlug })));
 const furniture = allFurniture(layout.rooms, layout.freeCells);
-const map = buildWalkMap(furniture);
+const map = buildWalkMap(furniture, floorAreas(layout.rooms));
 const make = (seedN = 1) => new OfficeLife({ rooms: layout.rooms, freeCells: layout.freeCells, agents: team, seed: seedN });
 const idleAll = (): Record<string, Visual> => Object.fromEntries(team.map((a) => [a.id, "idle" as Visual]));
 
@@ -35,7 +35,9 @@ describe("planta e caminhos", () => {
       expect(isFree(map, standOf(room)), "ponto em pé").toBe(true);
       const { x0, x1, y0 } = room.rect;
       expect(isFree(map, { x: (x0 + x1) / 2, y: y0 + 0.8 }), "mesa").toBe(false);
-      expect(isFree(map, { x: x0 - 0.1, y: y0 + 3 }), "parede").toBe(false);
+      // meia sala da ala de Segurança: só a parede do fundo
+      if (room.half) expect(isFree(map, { x: (x0 + x1) / 2, y: y0 - 0.1 }), "parede do fundo").toBe(false);
+      else expect(isFree(map, { x: x0 - 0.1, y: y0 + 3 }), "parede").toBe(false);
     }
     const pois = buildPois(layout.rooms, layout.freeCells);
     for (const p of pois) for (const s of p.slots) expect(isFree(map, s.from), `${p.id} livre`).toBe(true);
@@ -61,6 +63,25 @@ describe("planta e caminhos", () => {
         }
       }
     }
+  });
+
+  it("ala de Segurança: Rex e Bia lado a lado, com quadro de ameaças e painel, ligados ao resto do escritório", () => {
+    const rex = layout.rooms.find((r) => r.agentId === "rex")!;
+    const bia = layout.rooms.find((r) => r.agentId === "bia")!;
+    expect(rex.theme).toBe("redteam");
+    expect(bia.theme).toBe("blueteam");
+    expect(rex.half && bia.half).toBe(true);
+    expect(rex.rect.x1).toBe(bia.rect.x0); // lado a lado, sem divisória
+    const pois = buildPois(layout.rooms, layout.freeCells);
+    expect(pois.find((p) => p.id === "rex:board")).toBeTruthy();
+    expect(pois.find((p) => p.id === "bia:board")).toBeTruthy();
+    // Rex vai do quadro ao café do lounge; Bia vai à janela e ao painel.
+    const coffee = pois.find((p) => p.kind === "coffee" && !p.roomId)!;
+    expect(findPath(map, standOf(rex), coffee.slots[0].from)).not.toBeNull();
+    expect(findPath(map, standOf(bia), pois.find((p) => p.id === "wing:window")!.slots[0].from)).not.toBeNull();
+    // fora do piso (atrás da ala) é bloqueado
+    expect(isFree(map, { x: 28, y: 5 })).toBe(false);
+    expect(isFree(map, { x: 28, y: 20 })).toBe(false);
   });
 
   it("status real → necessidade visual", () => {

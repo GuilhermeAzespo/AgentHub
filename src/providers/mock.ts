@@ -3,6 +3,7 @@
 // (planejar → delegar → executar → revisar → entregar) rode sem chave de API.
 import type { MissionPlan, PlannedTask } from "@/domain/types";
 import { mockCodeOutput, mockCodeReview } from "@/code/mock-code";
+import { mockRedTeam, mockTriage, type GateItem } from "@/security/ai";
 import { approxTokens, estimateCostUsd } from "./pricing";
 import type { LLMProvider, LLMRequest, LLMResponse } from "./types";
 
@@ -50,6 +51,16 @@ export class MockProvider implements LLMProvider {
         return JSON.stringify(
           mockCodeReview({ round: Number(h.round ?? 1), testsFailed: Boolean(h.testsFailed), files: Array.isArray(h.files) ? (h.files as string[]) : [] }),
         );
+      case "red_team":
+        return JSON.stringify(
+          mockRedTeam({
+            patch: String(h.patch ?? ""),
+            retest: Array.isArray(h.retest) ? (h.retest as { id: string; title: string; location: string }[]) : [],
+            deep: Boolean(h.deep),
+          }),
+        );
+      case "triage":
+        return JSON.stringify(mockTriage({ items: Array.isArray(h.items) ? (h.items as GateItem[]) : [] }));
       case "execute": {
         if (h.code) {
           return mockCodeOutput({

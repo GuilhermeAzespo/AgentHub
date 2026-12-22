@@ -32,7 +32,11 @@ export type FurnitureKind =
   | "table"
   | "coffee"
   | "tree"
-  | "bench";
+  | "bench"
+  /** quadro de ameaças do Rex (de pé, voltado para +x) */
+  | "threatBoard"
+  /** painel de monitoramento da Bia (de pé, voltado para +y) */
+  | "monitorPanel";
 
 export interface Furniture {
   id: string;
@@ -45,9 +49,13 @@ export interface Furniture {
   blocks: boolean;
 }
 
-/** Tamanho da grade de caminhada: 0,5 tile → 48×48 células na plataforma 24×24. */
+/**
+ * Tamanho da grade de caminhada: 0,5 tile. Cobre a plataforma 24×24 e a ala de
+ * Segurança à direita (x até 32): 64×48 células. O que fica fora do piso é bloqueado.
+ */
 export const GRID_RES = 2;
-export const GRID_N = 24 * GRID_RES;
+export const GRID_W = 32 * GRID_RES;
+export const GRID_H = 24 * GRID_RES;
 /** Folga ao redor dos móveis (tiles) para o personagem não "entrar" neles. */
 export const FURNITURE_PAD = 0;
 
@@ -61,7 +69,13 @@ const around = (x: number, y: number, r: number): Box => ({ x0: x - r, y0: y - r
 /** Onde o agente senta (mesma conta do desenho da cadeira). */
 export function seatOf(room: RoomSlot): Pt {
   const { x0, x1, y0 } = room.rect;
-  return { x: (x0 + x1) / 2 + 0.9, y: y0 + 1.9 };
+  return { x: (x0 + x1) / 2 + (room.half ? 0.15 : 0.9), y: y0 + 1.9 };
+}
+
+/** Extensão da mesa no eixo x (meia sala: mesa estreita quase de parede a parede). */
+export function deskSpan(room: RoomSlot): { x0: number; x1: number } {
+  const { x0, x1 } = room.rect;
+  return room.half ? { x0: x0 + 0.2, x1: x1 - 0.2 } : { x0: x0 + 1, x1: x1 - 1 };
 }
 
 /** Ponto em pé logo atrás da cadeira: de onde ele sai e para onde volta. */
@@ -73,7 +87,16 @@ export function standOf(room: RoomSlot): Pt {
 /** Posição da luminária na mesa (salas com 3 monitores a levam para a frente-esquerda). */
 export function lampPos(room: RoomSlot, monitors: number): Pt {
   const { x0, x1, y0 } = room.rect;
+  if (room.half) return { x: x0 + 0.5, y: y0 + 0.75 };
   return monitors >= 3 ? { x: x0 + 1.4, y: y0 + 1.1 } : { x: x1 - 1.3, y: y0 + 0.75 };
+}
+
+/** Quadro de ameaças (Rex) e painel de monitoramento (Bia), móveis de pé na meia sala. */
+export function wingBoardBox(room: RoomSlot): Box | null {
+  const { x0, y0, x1 } = room.rect;
+  if (room.theme === "redteam") return { x0: x0 + 0.15, y0: y0 + 2.6, x1: x0 + 0.35, y1: y0 + 4.4 };
+  if (room.theme === "blueteam") return { x0: x1 - 1.9, y0: y0 + 3.2, x1: x1 - 0.2, y1: y0 + 3.4 };
+  return null;
 }
 
 export function roomFurniture(room: RoomSlot): Furniture[] {
@@ -81,13 +104,17 @@ export function roomFurniture(room: RoomSlot): Furniture[] {
   const id = room.agentId;
   const f = (kind: FurnitureKind, box: Box): Furniture => ({ id: `${id}:${kind}`, kind, box, roomId: id, theme: room.theme, blocks: true });
   const seat = seatOf(room);
+  const desk = deskSpan(room);
   const out: Furniture[] = [
-    f("wallL", { x0: x0 - 0.25, y0: y0 - 0.25, x1: x0, y1 }),
+    // Meia sala da ala: só a parede do fundo (as duas metades ficam abertas uma para a outra).
+    ...(room.half ? [] : [f("wallL", { x0: x0 - 0.25, y0: y0 - 0.25, x1: x0, y1 })]),
     f("wallR", { x0, y0: y0 - 0.25, x1, y1: y0 }),
-    f("desk", { x0: x0 + 1, y0: y0 + 0.3, x1: x1 - 1, y1: y0 + 1.3 }),
+    f("desk", { x0: desk.x0, y0: y0 + 0.3, x1: desk.x1, y1: y0 + 1.3 }),
     f("chair", { x0: seat.x - 0.3, y0: seat.y - 0.25, x1: seat.x + 0.3, y1: seat.y + 0.3 }),
     f("plant", around(x0 + 0.6, y1 - 0.7, 0.28)),
   ];
+  const board = wingBoardBox(room);
+  if (board) out.push(f(room.theme === "redteam" ? "threatBoard" : "monitorPanel", board));
   if (room.theme === "projetos" || room.theme === "diretoria") out.push(f("shelf", { x0: x0 + 0.05, y0: y0 + 1.6, x1: x0 + 0.5, y1: y0 + 3.2 }));
   if (room.theme === "operacoes") out.push(f("rack", { x0: x1 - 0.9, y0: y0 + 0.1, x1: x1 - 0.1, y1: y0 + 0.9 }));
   if (room.theme === "dados" || room.theme === "diretoria") out.push(f("cooler", { x0: x1 - 0.7, y0: y0 + 0.2, x1: x1 - 0.2, y1: y0 + 0.7 }));
@@ -203,12 +230,16 @@ export function buildPois(rooms: RoomSlot[], freeCells: Cell[]): Poi[] {
     if (room.theme === "dados" || room.theme === "diretoria") pois.push({ id: `${room.agentId}:cooler`, kind: "coffee", slots: [stand(x1 - 0.45, y0 + 1.25, "NE")], ...base });
     // Equipamentos (rack de operações).
     if (room.theme === "operacoes") pois.push({ id: `${room.agentId}:rack`, kind: "equipment", slots: [stand(x1 - 0.5, y0 + 1.25, "NE")], ...base });
+    // Ala de Segurança: quadro de ameaças (Rex, olhando para NW) e painel de monitoramento (Bia, olhando para NE).
+    if (room.theme === "redteam") pois.push({ id: `${room.agentId}:board`, kind: "board", slots: [stand(x0 + 1.0, y0 + 3.5, "NW")], ...base });
+    if (room.theme === "blueteam") pois.push({ id: `${room.agentId}:board`, kind: "board", slots: [stand(x1 - 1.05, y0 + 4.25, "NE")], ...base });
     // Planta da sala.
     // (na diretoria o sofá ocupa o lado da planta: rega pela frente)
     pois.push({ id: `${room.agentId}:plant`, kind: "plants", slots: [room.theme === "diretoria" ? stand(x0 + 1.25, y1 - 0.25, "NW") : stand(x0 + 1.25, y1 - 0.75, "NW")], ...base });
     // Parada da ronda: dentro da sala, olhando a mesa (as portas são a frente aberta).
-    pois.push({ id: `${room.agentId}:door`, kind: "patrol", slots: [stand((x0 + x1) / 2, y0 + 3.25, "NE")], ...base });
+    pois.push({ id: `${room.agentId}:door`, kind: "patrol", slots: [stand((x0 + x1) / 2, y0 + (room.half ? 4.5 : 3.25), "NE")], ...base });
   }
+  const wing = rooms.some((r) => r.half);
 
   for (const cell of freeCells) {
     const x0 = cell.cx * 8 + 1;
@@ -237,7 +268,12 @@ export function buildPois(rooms: RoomSlot[], freeCells: Cell[]): Poi[] {
 
   // "Janela": a borda da frente da plataforma, olhando a cidade (a de trás fica escondida atrás das paredes).
   pois.push({ id: "edge:window-y", kind: "window", slots: [3.75, 11.75, 19.75].map((x) => stand(x, 23.75, "SW")) });
-  pois.push({ id: "edge:window-x", kind: "window", slots: [4.25, 12.25, 20.25].map((y) => stand(23.75, y, "SE")) });
+  // (com a ala de Segurança, o trecho do meio da borda direita vira passagem para ela)
+  pois.push({ id: "edge:window-x", kind: "window", slots: (wing ? [4.25, 20.25] : [4.25, 12.25, 20.25]).map((y) => stand(23.75, y, "SE")) });
+  if (wing) {
+    // Janelas da ala: a frente (y = 16) e a lateral direita (x = 31).
+    pois.push({ id: "wing:window", kind: "window", slots: [stand(26.25, 15.75, "SW"), stand(29.75, 15.75, "SW"), stand(30.75, 12.25, "SE")] });
+  }
   // Plantas da borda (as que ficam na frente da plataforma).
   pois.push({ id: "edge:plant-a", kind: "plants", slots: [stand(8.25 + 0.75, 23.25, "NW")] });
   pois.push({ id: "edge:plant-b", kind: "plants", slots: [stand(23.25, 8.25 + 0.75, "NE")] });

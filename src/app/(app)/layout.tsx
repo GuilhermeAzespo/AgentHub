@@ -2,18 +2,23 @@ import { MobileNav, Sidebar } from "@/components/Sidebar";
 import { deliveriesNeedingAttention, pendingApprovalsCount } from "@/lib/queries";
 import { providerInfo } from "@/lib/runtime";
 import { requireUser } from "@/auth/guard";
+import { openSecurityAlertsCount } from "@/security/queries";
 
 export const dynamic = "force-dynamic";
 
 /** Área interna: exige sessão válida (senão redireciona para /login). */
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [pending, deliveries] = await Promise.all([pendingApprovalsCount().catch(() => 0), deliveriesNeedingAttention()]);
+  const [pending, deliveries, securityAlerts] = await Promise.all([
+    pendingApprovalsCount().catch(() => 0),
+    deliveriesNeedingAttention(),
+    openSecurityAlertsCount(),
+  ]);
   const provider = providerInfo();
 
   return (
     <div className="flex min-h-screen">
-      <Sidebar pendingApprovals={pending} deliveries={deliveries} user={{ name: user.name, email: user.email }} />
+      <Sidebar pendingApprovals={pending} deliveries={deliveries} securityAlerts={securityAlerts} user={{ name: user.name, email: user.email }} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileNav user={{ name: user.name, email: user.email }} />
         {provider.isMock && (
