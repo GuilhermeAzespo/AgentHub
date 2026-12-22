@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OfficeSnapshot } from "@/lib/office-data";
-import { SCENE_W } from "@/office/geometry";
+import { SCENE_H, SCENE_W } from "@/office/geometry";
 import { AgentPanel } from "./AgentPanel";
 import { CharacterCanvas } from "./CharacterCanvas";
 import { OfficeScene } from "./OfficeScene";
@@ -60,16 +60,51 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   const [selected, setSelected] = useState<string | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
-  // Escala inteira que cabe na largura disponível; < 2 vira grade de cards.
+  // Escala inteira (pixels nítidos). No desktop, a cena ocupa exatamente o resto
+  // da tela (largura E altura), sem rolagem; se nem a escala 2 couber, ou em
+  // telas pequenas, vira grade de cards com rolagem normal.
   const boxRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(0);
+  const measureRef = useRef<() => void>(() => {});
+  const [fit, setFit] = useState<{ scale: number; height: number | null }>({ scale: 0, height: null });
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setScale(Math.min(4, Math.floor(e.contentRect.width / SCENE_W))));
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      const byWidth = Math.floor((el.clientWidth - padX) / SCENE_W);
+      if (window.innerWidth < 1024) {
+        setFit({ scale: Math.min(4, byWidth), height: null });
+        return;
+      }
+      // Altura livre: da posição do quadro (no documento) até o fim da tela,
+      // descontando o padding inferior do <main>. Não depende da altura do
+      // próprio quadro, então não oscila.
+      const main = el.closest("main");
+      const mainPadBottom = main ? parseFloat(getComputedStyle(main).paddingBottom) : 0;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      const height = Math.floor(window.innerHeight - top - mainPadBottom);
+      const scale = Math.min(4, byWidth, Math.floor((height - padY) / SCENE_H));
+      setFit(scale >= 2 ? { scale, height } : { scale, height: null });
+    };
+    measureRef.current = measure;
+    measure();
+    document.fonts?.ready.then(measure).catch(() => {});
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    window.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
+  const { scale } = fit;
+  const fixed = fit.height != null;
+  // O cabeçalho pode mudar de altura (troca de modo, aviso de conexão): mede de novo.
+  useEffect(() => {
+    measureRef.current();
+  }, [fixed, stale, snap.isMock]);
 
   const select = useCallback((id: string, trigger: HTMLElement | null) => {
     triggerRef.current = trigger;
@@ -84,52 +119,69 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
   const s = snap.summary;
   const mission = snap.missions[0];
 
+  const missionLine = mission ? (
+    <Link href={`/missoes/${mission.id}`} className="flex min-w-0 items-center gap-2 text-slate-300 hover:text-white">
+      <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-400" />
+      <span className="truncate">
+        Missão em andamento: <strong className="text-white">{mission.title}</strong> · {Math.round(mission.progress * 100)}%
+      </span>
+    </Link>
+  ) : (
+    <span>Nenhuma missão em andamento — a equipe está aguardando.</span>
+  );
+  const legend = (
+    <span className="flex flex-wrap gap-3" aria-label="Legenda das linhas da rede">
+      {FLOW_LEGEND.map((l) => (
+        <span key={l.kind} className="flex items-center gap-1.5">
+          <span className={`h-1.5 w-3 rounded-full ${l.color}`} /> {l.label}
+        </span>
+      ))}
+    </span>
+  );
+
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white">Escritório virtual</h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-slate-400">
-            Cada agente na sua sala, no seu computador. O que você vê aqui vem do estado real de agentes, tarefas e execuções.
-          </p>
+      <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-white">Escritório virtual</h1>
+          <p className="mt-0.5 text-xs text-slate-400">Estado real de agentes, tarefas e execuções.</p>
+        </div>
+        <div className="grid min-w-[min(100%,560px)] flex-1 grid-cols-2 gap-2 sm:grid-cols-4">
+          <Kpi label="Trabalhando agora" value={`${s.working}/${snap.agents.length}`} accent="from-cyan-400" live={s.working > 0} />
+          <Kpi label="Missões ativas" value={String(s.activeMissions)} accent="from-violet-400" href="/missoes" />
+          <Kpi label="Aprovações pendentes" value={String(s.pendingApprovals)} accent="from-amber-400" href="/aprovacoes" warn={s.pendingApprovals > 0} />
+          <Kpi label={`Custo do dia${snap.isMock ? " (simulado)" : ""}`} value={money(s.costTodayUsd)} accent="from-emerald-400" />
         </div>
         <div className="flex items-center gap-3">
           {snap.isMock && (
-            <span className="rounded-full border border-amber-400/40 bg-amber-400/10 px-3 py-1 text-xs font-semibold text-amber-300">
+            <span className="whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-400/10 px-3 py-1 text-xs font-semibold text-amber-300">
               SIMULAÇÃO · MockProvider
             </span>
           )}
           {stale && <span className="text-xs text-rose-300">sem conexão — tentando de novo…</span>}
-          <Link href="/missoes/nova" className="btn-primary">+ Nova missão</Link>
+          <Link href="/missoes/nova" className="btn-primary whitespace-nowrap">+ Nova missão</Link>
         </div>
       </div>
 
-      <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label="Trabalhando agora" value={`${s.working}/${snap.agents.length}`} accent="from-cyan-400" live={s.working > 0} />
-        <Kpi label="Missões ativas" value={String(s.activeMissions)} accent="from-violet-400" href="/missoes" />
-        <Kpi label="Aprovações pendentes" value={String(s.pendingApprovals)} accent="from-amber-400" href="/aprovacoes" warn={s.pendingApprovals > 0} />
-        <Kpi label={`Custo do dia${snap.isMock ? " (simulado)" : ""}`} value={money(s.costTodayUsd)} accent="from-emerald-400" />
-      </div>
+      {!fixed && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-2 text-xs text-slate-400">
+          {missionLine}
+          {legend}
+        </div>
+      )}
 
-      <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-400">
-        {mission ? (
-          <Link href={`/missoes/${mission.id}`} className="flex items-center gap-2 text-slate-300 hover:text-white">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
-            Missão em andamento: <strong className="text-white">{mission.title}</strong> · {Math.round(mission.progress * 100)}%
-          </Link>
-        ) : (
-          <span>Nenhuma missão em andamento — a equipe está aguardando.</span>
+      <div
+        ref={boxRef}
+        className={`card relative overflow-hidden p-2 ${fixed ? "flex items-center justify-center" : "sm:p-3"}`}
+        style={fixed ? { height: fit.height! } : undefined}
+      >
+        {fixed && (
+          // No modo tela cheia, missão e legenda ficam no canto do céu (área vazia da cena).
+          <div className="pointer-events-none absolute left-3 top-3 z-20 flex max-w-[min(42%,460px)] flex-col gap-1.5 rounded-lg bg-navy-950/70 px-3 py-2 text-[11px] text-slate-400 backdrop-blur-sm">
+            <div className="pointer-events-auto">{missionLine}</div>
+            {legend}
+          </div>
         )}
-        <span className="ml-auto flex flex-wrap gap-3" aria-label="Legenda das linhas da rede">
-          {FLOW_LEGEND.map((l) => (
-            <span key={l.kind} className="flex items-center gap-1.5">
-              <span className={`h-1.5 w-3 rounded-full ${l.color}`} /> {l.label}
-            </span>
-          ))}
-        </span>
-      </div>
-
-      <div ref={boxRef} className="card overflow-hidden p-2 sm:p-3">
         {scale >= 2 ? (
           <OfficeScene snapshot={snap} scale={scale} onSelect={select} selectedId={selected} />
         ) : scale > 0 ? (
@@ -146,13 +198,13 @@ export function OfficeView({ initial }: { initial: OfficeSnapshot }) {
 
 function Kpi({ label, value, accent, href, live, warn }: { label: string; value: string; accent: string; href?: string; live?: boolean; warn?: boolean }) {
   const body = (
-    <div className={`card relative overflow-hidden px-4 py-3.5 ${warn ? "border-amber-400/30" : ""}`}>
+    <div className={`card relative overflow-hidden px-3 py-2 ${warn ? "border-amber-400/30" : ""}`}>
       <div className={`absolute inset-x-0 top-0 h-px bg-gradient-to-r ${accent} to-transparent`} />
-      <div className="label flex items-center gap-2">
+      <div className="label flex items-center gap-2 truncate text-[10px]">
         {label}
-        {live && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />}
+        {live && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />}
       </div>
-      <div className="mt-1.5 font-display text-2xl font-bold text-white">{value}</div>
+      <div className="mt-0.5 font-display text-lg font-bold leading-tight text-white">{value}</div>
     </div>
   );
   return href ? (
