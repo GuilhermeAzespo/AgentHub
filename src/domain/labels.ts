@@ -76,6 +76,7 @@ export const approvalKindLabel: Record<ApprovalKind, string> = {
   SECURITY_FIX: "Correção de segurança",
   PROVIDER: "Provedor de IA",
   NO_PROGRESS: "Sem progresso",
+  MCP_REQUEST: "Pedido via MCP",
 };
 
 export const approvalStatusLabel: Record<ApprovalStatus, string> = {

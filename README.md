@@ -51,6 +51,14 @@ npx vitest run tests/security.test.ts   # só o portão de segurança (Rex/Bia, 
 npx vitest run tests/security-target.test.ts tests/security-report.test.ts   # alvos (DNS/IP/URL, bloqueios, escopo, limites, parada) e PDF
 npm run typecheck
 npm run build     # build de produção (standalone)
+npx vitest run tests/mcp.test.ts   # MCP: chaves, escopos, Host/Origin, limites, auditoria sem segredos
+```
+
+Teste de protocolo MCP de ponta a ponta (cliente oficial do SDK contra um servidor rodando; fica pulado sem as variáveis):
+
+```bash
+MCP_E2E_URL=http://127.0.0.1:3000 MCP_E2E_EMAIL=<admin> MCP_E2E_PASSWORD=<senha> \
+MCP_E2E_DATABASE_URL=<mesma DATABASE_URL do servidor> npx vitest run tests/mcp.e2e.test.ts
 ```
 
 ## Estrutura do projeto
@@ -89,6 +97,8 @@ config/llm-routing.json    roteamento inicial por agente (a tela Provedores de I
   security/                portão Red/Blue Team: scanners (embutidos e externos), Rex/Bia (IA),
                            achados com impressão digital e reteste, aceite de risco, agenda,
                            relatório; instrumentation.ts liga o agendador
+  mcp/                     servidor MCP: chaves (hash) e escopos, Host/Origin/HTTPS, limites,
+                           auditoria, ferramentas/recursos/prompts (rota em app/mcp/route.ts)
   persistence/
     store.ts               interface Store (porta de persistência)
     prisma-store.ts        implementação PostgreSQL/Prisma
@@ -123,6 +133,7 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Atividade** (`/atividade`): log cronológico de todos os eventos.
 - **Performance** (`/performance`): chamadas, sucesso, latência média e p95, tokens, retries, fallbacks e erros de cota por provedor/modelo, por agente e por missão; filtros, exportação e benchmark. Veja [Performance e benchmark](#performance-e-benchmark).
 - **Provedores de IA** (`/configuracoes/ia`): perfil, chaves, modelo de cada agente, tetos e ritmo. Veja [Modelos gratuitos](#modelos-gratuitos-gemini-groq-e-openrouter).
+- **Acesso MCP** (`/configuracoes/mcp`, só administrador): criar, listar, girar e revogar chaves MCP, auditoria recente e a ajuda "como conectar o Muse". Veja [Servidor MCP](#servidor-mcp-muse-e-outros-clientes).
 
 ## Login e segurança
 
@@ -504,6 +515,41 @@ Só por configuração: em **Provedores de IA → Modelo pago**, escolha o prove
 
 Os prompts ([src/orchestrator/prompts.ts](src/orchestrator/prompts.ts)) pedem JSON para plano e revisão, e as respostas são validadas com zod. Um plano inválido (agente inexistente, dependência quebrada, ciclo) não executa.
 
+## Servidor MCP (Muse e outros clientes)
+
+O AgentHub expõe um servidor **MCP remoto** em **`/mcp`** (ex.: `https://agenthub.seudominio.com/mcp`), no transporte **Streamable HTTP** do SDK oficial `@modelcontextprotocol/sdk` (versão fixa no `package.json`), em modo sem sessão: cada `POST` é autenticado e respondido em JSON.
+
+### Criar uma chave de leitura e conectar o Muse
+
+1. Entre como administrador e abra **Acesso MCP** (`/configuracoes/mcp`).
+2. **Nova chave** → nome (ex.: "Muse leitura") → escopo **Leitura (`agenthub:read`)** → validade.
+3. A chave completa aparece **uma única vez** no diálogo. O AgentHub guarda só o hash SHA-256 e um prefixo curto para reconhecer na lista.
+4. No Muse, adicione um servidor MCP remoto (Streamable HTTP) com a URL `https://<seu-domínio>/mcp` e cole a chave no campo de token: ela vai em `Authorization: Bearer <chave>`. Nunca na URL, em chat, commit ou arquivo do repositório.
+5. **Girar** cria uma chave nova e revoga a antiga na hora; **Revogar** vale na próxima requisição (a chave é conferida no banco a cada chamada).
+
+### Ferramentas por escopo
+
+Hierarquia: `agenthub:admin` ⊇ `agenthub:write` ⊇ `agenthub:read`. O escopo é conferido no servidor em cada ferramenta; recusas ficam na auditoria.
+
+| Escopo | Ferramentas |
+|---|---|
+| `agenthub:read` | `agenthub_system_status`, `agenthub_list_missions`, `agenthub_get_mission`, `agenthub_list_tasks`, `agenthub_list_deliveries`, `agenthub_get_delivery`, `agenthub_list_security_targets`, `agenthub_list_security_runs`, `agenthub_get_security_run`, `agenthub_list_security_findings`, `agenthub_provider_status`, `agenthub_performance_summary`, `agenthub_recent_activity` |
+| `agenthub:write` | as de leitura + `agenthub_create_mission` (exige `idempotencyKey`; autonomia sempre restrita, o plano espera aprovação humana), `agenthub_pause_mission`, `agenthub_resume_mission` (não passa por cima de decisão pendente), `agenthub_cancel_mission`, `agenthub_run_security_check` (recusa alvo sem autorização válida), `agenthub_retry_ai_analysis` (nunca usa modelo pago), `agenthub_request_approval` (cria um pedido "Pedido via MCP" em Aprovações; não executa nada) |
+| `agenthub:admin` | igual a escrita; além disso pode criar missão com autonomia supervisionada |
+
+Recursos: `agenthub://status`, `agenthub://providers`, `agenthub://missions/{id}`, `agenthub://security/runs/{id}`. Prompts de diagnóstico: `diagnose_mission`, `diagnose_providers`, `security_overview`.
+
+**Não existe via MCP (v1):** merge, deploy, aceite de risco, exclusão, mudança de permissão, shell, SQL, arquivos, variáveis de ambiente ou segredos. O MCP não contorna a autorização do alvo, a aprovação humana nem o portão de segurança: crítico/alto continua bloqueando, e análise de IA pendente nunca aparece como aprovado.
+
+### Limites de segurança
+
+- **HTTPS obrigatório** (atrás do proxy vale `X-Forwarded-Proto: https`); HTTP só no loopback ou com `MCP_ALLOW_HTTP=true` em teste.
+- **Host** precisa ser o de `APP_URL`/`NEXT_PUBLIC_APP_URL` ou estar em `MCP_ALLOWED_HOSTS`; **Origin**, quando enviado, precisa ser a própria origem ou estar em `MCP_ALLOWED_ORIGINS` (proteção contra DNS rebinding). CORS só para essas origens.
+- Cabeçalhos `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'`.
+- **Limite por chave**: `MCP_RATE_LIMIT_PER_MIN` (padrão 60/min, resposta 429 com `Retry-After`); tentativas sem chave válida também são limitadas por IP.
+- **Tamanho**: corpo até `MCP_MAX_BODY_BYTES` (padrão 256 KB, 413 acima disso), lote de até 20 mensagens; listas com no máximo 50 itens por página e cursor (`nextCursor`); cada ferramenta com tempo-limite `MCP_TOOL_TIMEOUT_MS` (padrão 20 s).
+- **Auditoria** (`McpAudit`, visível na tela): chave (prefixo), ferramenta/recurso, parâmetros resumidos sem segredos, resultado (`ok`/`denied`/`error`), duração e IP. Inclui as recusas de autenticação e de limite.
+- Saída sempre mascarada (tokens, chaves, senhas, URLs com credencial); evidências de achados cortadas e mascaradas; sem diff completo, logs brutos ou chave de preview.
 ## Performance e benchmark
 
 Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente, provedor, modelo, horário, latência, espera na fila, tokens, tentativa, fallback, reparo, cache, erro e custo. **Nunca** o conteúdo nem as chaves.
@@ -558,6 +604,13 @@ Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente
 | `SECURITY_TOOL_TIMEOUT_MS` | não | `180000` | Timeout de cada ferramenta externa. |
 | `SEMGREP_RULES` | não | `p/default` | Regras do Semgrep. |
 | `SECURITY_OSV_API` | não | `false` | `true` consulta a base OSV.dev (envia só nomes e versões das dependências). |
+| `APP_URL` | recomendado com MCP | `NEXT_PUBLIC_APP_URL` | URL pública lida em tempo de execução; define o Host e a Origin aceitos no `/mcp`. |
+| `MCP_ALLOWED_HOSTS` | não | — | Hosts extras aceitos no `/mcp` (separados por vírgula). |
+| `MCP_ALLOWED_ORIGINS` | não | — | Origens de navegador permitidas (CORS) no `/mcp`. Clientes de servidor, como o Muse, não precisam. |
+| `MCP_RATE_LIMIT_PER_MIN` | não | `60` | Requisições por minuto por chave MCP. |
+| `MCP_MAX_BODY_BYTES` | não | `262144` | Tamanho máximo do corpo de uma requisição MCP. |
+| `MCP_TOOL_TIMEOUT_MS` | não | `20000` | Tempo-limite de cada ferramenta MCP. |
+| `MCP_ALLOW_HTTP` | não | `false` | Só para teste local: aceita HTTP fora do loopback. Nunca em produção. |
 
 Nenhum segredo fica no código, no repositório ou na imagem. Os valores vêm do ambiente ([.env.example](.env.example) documenta todos).
 

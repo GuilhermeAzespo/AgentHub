@@ -17,6 +17,7 @@ const NAV = [
   { href: "/performance", label: "Performance", icon: "◔" },
   { href: "/atividade", label: "Atividade", icon: "≡" },
   { href: "/configuracoes/ia", label: "Provedores de IA", icon: "⚙" },
+  { href: "/configuracoes/mcp", label: "Acesso MCP", icon: "⇄" },
 ];
 
 type UserInfo = { name: string; email: string };

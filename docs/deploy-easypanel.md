@@ -62,6 +62,9 @@ LLM_GEMINI_DAILY_CALLS=250
 LLM_GROQ_DAILY_CALLS=1000
 LLM_OPENROUTER_DAILY_CALLS=50
 LLM_FREE_RESERVE_PCT=30
+# Servidor MCP (/mcp): URL pública lida em tempo de execução (Host/Origin aceitos)
+APP_URL=https://agenthub.seudominio.com
+MCP_RATE_LIMIT_PER_MIN=60
 RUN_SEED=true
 ADMIN_EMAIL=voce@suaempresa.com
 ADMIN_PASSWORD=uma-senha-forte-com-10+caracteres
@@ -235,6 +238,26 @@ Confira as versões e os checksums nas páginas oficiais antes de usar. O OWASP 
 - Evidências são sempre mascaradas; o Rex usa provas de conceito seguras (ex.: `alert(document.domain)`), sem exfiltrar nada.
 - Rex e Bia usam a IA só para análise, triagem e relatório, dentro do limite de custo da missão; o conteúdo do repositório é tratado como **não confiável** (tentativas de prompt injection viram achado).
 
+## Servidor MCP (Muse)
+
+O endpoint é `https://agenthub.seudominio.com/mcp` (Streamable HTTP). Nada novo para instalar: a migration `20261231090000_mcp_access` (chaves, auditoria e idempotência) roda sozinha no start.
+
+1. Garanta `APP_URL` (ou `NEXT_PUBLIC_APP_URL`) com o domínio público em HTTPS: só esse Host é aceito no `/mcp` (proteção contra DNS rebinding). Outros domínios vão em `MCP_ALLOWED_HOSTS`.
+2. O proxy do Easypanel já termina o TLS e repassa `X-Forwarded-Proto: https`; requisição HTTP fora do loopback é recusada. Não use `MCP_ALLOW_HTTP` em produção.
+3. Entre como administrador → **Acesso MCP** → **Nova chave** com escopo **Leitura**. Copie a chave do diálogo (aparece uma vez) e cole direto no campo de token do Muse. Ela não vai no Environment do Easypanel, no repositório nem em chat.
+4. Variáveis opcionais (sem valores secretos):
+
+```env
+MCP_ALLOWED_HOSTS=
+MCP_ALLOWED_ORIGINS=
+MCP_RATE_LIMIT_PER_MIN=60
+MCP_MAX_BODY_BYTES=262144
+MCP_TOOL_TIMEOUT_MS=20000
+MCP_ALLOW_HTTP=false
+```
+
+O limite por chave fica na memória do processo: com mais de uma réplica, cada uma conta o seu. A revogação vale na hora em todas (a chave é conferida no banco a cada requisição).
+
 ## Backups
 Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino S3-compatível).
 
@@ -256,4 +279,7 @@ Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino 
 | Não consigo entrar / log `[seed] ATENÇÃO: nenhum usuário cadastrado` | admin não foi criado: defina `ADMIN_EMAIL` e `ADMIN_PASSWORD` e rode o seed (veja "Atualizando uma instalação da v0.1") |
 | Log `[seed] admin: ADMIN_PASSWORD fraca` | senha com menos de 10 caracteres ou sem letras e números |
 | "Muitas tentativas de login" | 5 senhas erradas em 15 min (por e-mail ou por IP); espere o tempo indicado |
+| MCP responde 403 "Host não permitido" | `APP_URL`/`NEXT_PUBLIC_APP_URL` vazio ou com outro domínio: ajuste, ou inclua o host em `MCP_ALLOWED_HOSTS` |
+| MCP responde 401 | chave ausente, digitada errada, revogada ou expirada (veja a auditoria em Acesso MCP); a chave vai em `Authorization: Bearer`, nunca na URL |
+| MCP responde 429 | passou de `MCP_RATE_LIMIT_PER_MIN` requisições por minuto nessa chave; espere o `Retry-After` |
 | Esqueci a senha do admin | ainda não há tela de redefinição: no Console, defina outro `ADMIN_EMAIL` + `ADMIN_PASSWORD` e rode `node prisma/seed.mjs` para criar um novo administrador |

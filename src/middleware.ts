@@ -5,7 +5,8 @@ import { NextResponse, type NextRequest } from "next/server";
 const SESSION_COOKIE = "ah_session";
 // /api/preview: o preview roda num iframe isolado (origem opaca, sem cookies);
 // o acesso é pela chave aleatória do workspace no caminho, não pela sessão.
-const PUBLIC_PATHS = ["/login", "/api/health", "/api/auth/login", "/api/preview"];
+// /mcp: servidor MCP; sem cookie, autenticado na rota por chave MCP (Authorization: Bearer).
+const PUBLIC_PATHS = ["/login", "/api/health", "/api/auth/login", "/api/preview", "/mcp"];
 
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

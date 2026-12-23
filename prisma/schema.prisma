@@ -85,6 +85,8 @@ enum ApprovalKind {
   PROVIDER
   /// Missão parou de avançar (respostas repetidas, mesmo erro, pingue-pongue de revisão).
   NO_PROGRESS
+  /// Pedido de decisão humana criado por um cliente MCP. Não executa nada sozinho.
+  MCP_REQUEST
 }
 
 enum ApprovalStatus {
@@ -1225,4 +1227,65 @@ model Event {
 
   @@index([createdAt])
   @@index([missionId])
+}
+
+// ---------------------------------------------------------------
+// Acesso MCP (clientes como o Muse)
+// ---------------------------------------------------------------
+
+/// Chave de acesso MCP. A chave inteira aparece uma vez ao criar; aqui fica só o hash SHA-256.
+model McpKey {
+  id            String    @id @default(cuid())
+  name          String
+  /// começo da chave (ex.: "ahm_AbCd12"), para reconhecer na lista sem expor o resto
+  prefix        String
+  hash          String    @unique
+  /// agenthub:read | agenthub:write | agenthub:admin
+  scopes        String[]
+  createdBy     String
+  createdAt     DateTime  @default(now())
+  lastUsedAt    DateTime?
+  lastUsedIp    String?
+  expiresAt     DateTime?
+  revokedAt     DateTime?
+  revokedBy     String?
+  /// chave que esta substituiu ao girar
+  rotatedFromId String?
+  audits        McpAudit[]
+
+  @@index([revokedAt])
+}
+
+/// Auditoria de cada chamada MCP: chave, ferramenta, parâmetros resumidos (sem segredos), resultado, duração e IP.
+model McpAudit {
+  id         String   @id @default(cuid())
+  keyId      String?
+  key        McpKey?  @relation(fields: [keyId], references: [id], onDelete: SetNull)
+  keyPrefix  String?
+  /// método JSON-RPC (tools/call, resources/read...) ou "auth"
+  method     String
+  /// ferramenta, recurso ou prompt
+  target     String?
+  params     Json?
+  /// ok | error | denied
+  result     String
+  error      String?
+  durationMs Int      @default(0)
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([keyId, createdAt])
+}
+
+/// Criação de missão via MCP com chave de idempotência: repetir a chamada devolve a mesma missão.
+model McpIdempotency {
+  id        String   @id @default(cuid())
+  keyId     String
+  idemKey   String
+  tool      String
+  missionId String
+  createdAt DateTime @default(now())
+
+  @@unique([keyId, idemKey])
 }

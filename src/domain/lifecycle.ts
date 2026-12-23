@@ -119,6 +119,7 @@ const APPROVAL_WAIT: Partial<Record<ApprovalKind, string>> = {
   ITERATION_LIMIT: "limite de iterações atingido",
   BUDGET: "teto de uso atingido",
   NO_PROGRESS: "a missão parou de avançar (respostas ou erros repetidos)",
+  MCP_REQUEST: "um pedido feito via MCP espera sua decisão",
 };
 
 function life(key: LifecycleKey, label: string, detail: string, next: string, actions: MissionAction[] = []): MissionLife {

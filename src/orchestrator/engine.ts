@@ -180,6 +180,21 @@ export class Orchestrator {
   }
 
   /**
+   * Pausa pedida pelo usuário: o loop relê o status a cada onda e para ao ver PAUSED.
+   * Sem resumeAt, nada retoma sozinho; "Retomar" (runMission) continua de onde parou.
+   */
+  async pauseByUser(missionId: string, by: string, note?: string): Promise<MissionRecord> {
+    const m = await this.store.getMission(missionId);
+    if (!m) throw new Error("Missão não encontrada");
+    if (TERMINAL_MISSION_STATUSES.includes(m.status)) throw new Error("A missão já foi encerrada");
+    if (m.status === "PAUSED" && !m.resumeAt) return m;
+    const why = `Pausada por ${by}${note?.trim() ? `: ${note.trim()}` : ""}. Retome para continuar de onde parou.`.slice(0, 500);
+    const updated = await this.store.updateMission(missionId, { status: "PAUSED", waitReason: why, resumeAt: null });
+    await this.store.addEvent({ missionId, type: "MISSION_PAUSED", summary: why, data: { by } });
+    return updated;
+  }
+
+  /**
    * Reenfileira: tarefas que falharam (e as que ficaram "Fazendo" sem worker)
    * voltam para "A fazer" com tentativas zeradas; a missão fica pronta para retomar.
    */
@@ -336,6 +351,9 @@ export class Orchestrator {
 
     let mission = (await this.store.getMission(missionId))!;
     const stillPending = await this.store.listApprovals({ missionId, status: "PENDING" });
+    // Pedido via MCP: só registra a decisão. Retoma apenas se a missão parou esperando
+    // por ele (nunca desfaz uma pausa feita pelo usuário).
+    if (approval.kind === "MCP_REQUEST" && mission.status !== "AWAITING_APPROVAL") return { approval: updated, mission, resume: false };
     const resume = !TERMINAL_MISSION_STATUSES.includes(mission.status) && stillPending.length === 0;
     if (resume) mission = await this.store.updateMission(missionId, { status: "PAUSED" });
     return { approval: updated, mission, resume };

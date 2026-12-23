@@ -23,7 +23,7 @@ export type TaskStatus =
   | "FAILED"
   | "CANCELLED";
 export type MessageKind = "PLAN" | "DELEGATION" | "PROGRESS" | "RESULT" | "REVIEW" | "SYSTEM" | "FINAL";
-export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER" | "NO_PROGRESS";
+export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER" | "NO_PROGRESS" | "MCP_REQUEST";
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type RunKind = "PLAN" | "EXECUTE" | "REVIEW" | "CONSOLIDATE";
 export type RunStatus = "SUCCESS" | "FAILED" | "TIMEOUT";
