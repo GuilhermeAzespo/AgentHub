@@ -131,8 +131,15 @@ describe("entrega de código no orquestrador", () => {
 
   it("merge com testes falhando exige aceite explícito do risco", async () => {
     const { store, code, orch, m } = await setup();
-    code.failRounds = new Set([1, 2, 3]); // nunca passa: depois de 3 rodadas vai para o usuário decidir
+    code.failRounds = new Set([1, 2, 3]); // nunca passa
     await orch.runMission(m.id);
+    // Rodada 2 pede os mesmos ajustes da 1: pausa por falta de progresso, antes de gastar mais.
+    const [np] = await store.listApprovals({ missionId: m.id, status: "PENDING" });
+    expect(np.kind).toBe("NO_PROGRESS");
+    expect(code.checkRounds).toEqual([1, 2]);
+    await orch.decideApproval(np.id, "APPROVED", "Rode os testes localmente antes de entregar", "dono@x.com", { option: "small" });
+    await orch.runMission(m.id);
+    // Depois da 3ª rodada a decisão é do usuário, com os riscos à vista.
     const ap = (await pendingMerge(store, m.id))!;
     expect(ap.payload?.testsPassing).toBe(false);
     await expect(orch.decideApproval(ap.id, "APPROVED", undefined, "dono@x.com", { action: "merge" })).rejects.toThrow(/aceite do risco/);

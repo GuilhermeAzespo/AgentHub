@@ -69,12 +69,13 @@ export const taskStatusTone: Record<TaskStatus, string> = {
 export const approvalKindLabel: Record<ApprovalKind, string> = {
   PLAN: "Aprovação do plano",
   SENSITIVE_ACTION: "Ação sensível",
-  BUDGET: "Orçamento excedido",
+  BUDGET: "Teto de uso atingido",
   ITERATION_LIMIT: "Limite de iterações",
   BLOCKED: "Missão travada",
   MERGE: "Entrega de código",
   SECURITY_FIX: "Correção de segurança",
   PROVIDER: "Provedor de IA",
+  NO_PROGRESS: "Sem progresso",
 };
 
 export const approvalStatusLabel: Record<ApprovalStatus, string> = {

@@ -5,6 +5,7 @@ import { prisma } from "@/persistence/db";
 import { ensureLlmSettings } from "@/lib/llm-server";
 import { validBranchName } from "@/code/github";
 import { isResponse, requireApiUser } from "@/auth/guard";
+import { DEFAULT_MAX_ITERATIONS } from "@/domain/types";
 import { addDays, parseISO, todayISO } from "@/components/form/date-utils";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +22,9 @@ const schema = z.object({
     .refine((v) => !v || v >= addDays(todayISO(process.env.APP_TIMEZONE || "America/Sao_Paulo"), -1), "O prazo não pode ser no passado")
     .transform((v) => (v ? new Date(`${v}T23:59:59.000Z`) : null)),
   costLimitUsd: z.number().positive().max(10_000).default(1),
-  maxIterations: z.number().int().min(1).max(200).default(20),
+  // Limites sempre fechados (nunca infinito); padrões conservadores para modelos gratuitos.
+  maxIterations: z.number().int().min(1).max(50).default(DEFAULT_MAX_ITERATIONS),
+  maxCalls: z.number().int().min(5).max(200).optional(),
   autonomy: z.enum(["RESTRICTED", "SUPERVISED"]).default("SUPERVISED"),
   start: z.boolean().default(true),
   /** dados sensíveis: bloqueia provedores gratuitos que podem usar o conteúdo (Gemini) */
@@ -45,8 +48,8 @@ export async function POST(req: Request) {
   }
   try {
     await ensureLlmSettings();
-    const { start, repositoryId, baseBranch, ...input } = parsed.data;
-    const mission = await getOrchestrator().createMission(input);
+    const { start, repositoryId, baseBranch, maxCalls, ...input } = parsed.data;
+    const mission = await getOrchestrator().createMission({ ...input, ...(maxCalls ? { ceilings: { maxCalls } } : {}) });
     if (repositoryId) {
       try {
         await getCodeDelivery().createWorkspace({

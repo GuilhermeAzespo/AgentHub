@@ -95,6 +95,8 @@ export class MemoryStore implements Store {
       heartbeatAt: null,
       stage: null,
       lastError: null,
+      idleWaves: 0,
+      lastReviewSig: null,
       status: "DRAFT",
       iterations: 0,
       totalTokens: 0,

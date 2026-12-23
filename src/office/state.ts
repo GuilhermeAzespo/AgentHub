@@ -50,7 +50,7 @@ export interface OfficeMissionIn {
 
 export interface OfficeApprovalIn {
   id: string;
-  kind: "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER";
+  kind: "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER" | "NO_PROGRESS";
   title: string;
   missionId: string;
   taskId: string | null;

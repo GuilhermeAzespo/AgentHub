@@ -118,6 +118,7 @@ const APPROVAL_WAIT: Partial<Record<ApprovalKind, string>> = {
   MERGE: "a entrega está pronta e espera seu merge",
   ITERATION_LIMIT: "limite de iterações atingido",
   BUDGET: "teto de uso atingido",
+  NO_PROGRESS: "a missão parou de avançar (respostas ou erros repetidos)",
 };
 
 function life(key: LifecycleKey, label: string, detail: string, next: string, actions: MissionAction[] = []): MissionLife {
@@ -141,7 +142,7 @@ export function deriveMissionLife(m: MissionLifeInput, now = new Date(), staleAf
   if (m.status === "FAILED") return life("failed", "Falhou", `${m.lastError ?? "A missão foi encerrada sem concluir."}${partial}`, partial ? "Revise a entrega parcial ou crie uma nova missão." : "Crie uma nova missão se ainda precisar.");
 
   if (m.pending.includes("MERGE")) return life("delivered", "Entregue: aguardando merge", "Diff, testes, revisão e PR prontos para sua decisão.", "Revise a entrega e decida: mesclar, pedir ajustes ou rejeitar.");
-  const limit = m.pending.find((k) => k === "ITERATION_LIMIT" || k === "BUDGET");
+  const limit = m.pending.find((k) => k === "ITERATION_LIMIT" || k === "BUDGET" || k === "NO_PROGRESS");
   if (limit) return life("paused_limit", "Pausada por limite", `${APPROVAL_WAIT[limit]}.${partial}`, "Escolha quanto liberar (sempre um valor fechado) ou encerre mantendo o que já foi feito.");
   if (m.pending.length) {
     const k = m.pending[0];

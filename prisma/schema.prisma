@@ -83,6 +83,8 @@ enum ApprovalKind {
   /// Provedores de IA: missão sensível x provedor gratuito com uso de dados,
   /// chave recusada (401/403) ou cota gratuita esgotada sem previsão.
   PROVIDER
+  /// Missão parou de avançar (respostas repetidas, mesmo erro, pingue-pongue de revisão).
+  NO_PROGRESS
 }
 
 enum ApprovalStatus {
@@ -208,7 +210,7 @@ model Mission {
   // Proteções contra loop infinito / custo descontrolado
   costLimitUsd  Float @default(1)
   tokenLimit    Int   @default(200000)
-  maxIterations Int   @default(20)
+  maxIterations Int   @default(12)
   iterations    Int   @default(0)
 
   totalTokens  Int    @default(0)
@@ -216,8 +218,8 @@ model Mission {
   provider     String @default("mock")
 
   // Tetos de uso dos modelos (perfil free/paid). Ao bater, pausa e pede decisão.
-  maxCalls         Int       @default(60)
-  maxCallsPerAgent Int       @default(25)
+  maxCalls         Int       @default(40)
+  maxCallsPerAgent Int       @default(15)
   maxInputTokens   Int       @default(400000)
   maxOutputTokens  Int       @default(100000)
   maxMinutes       Int       @default(45)
@@ -240,6 +242,10 @@ model Mission {
   stage            String?
   /// último erro/motivo de parada mostrado na tela
   lastError        String?
+  /// ondas seguidas sem nenhuma tarefa concluída (detecção de falta de progresso)
+  idleWaves        Int       @default(0)
+  /// assinatura dos ajustes pedidos na última revisão de código (pingue-pongue)
+  lastReviewSig    String?
   llmCalls         LlmCall[]
   planSummary      String?
   result           String?
@@ -296,6 +302,8 @@ model Task {
   claimedBy   String?
   claimedAt   DateTime?
   heartbeatAt DateTime?
+  /// sinais de que a tarefa anda em círculo (mesma saída, mesma devolução, mesmo erro)
+  stallCount  Int       @default(0)
 
   dependsOn  TaskDependency[] @relation("TaskDependsOn")
   dependents TaskDependency[] @relation("TaskDependents")

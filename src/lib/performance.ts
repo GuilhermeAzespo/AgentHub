@@ -100,7 +100,7 @@ export async function performanceData(f: PerfFilter) {
   const [rows, agents, missions] = await Promise.all([
     prisma.llmCall.findMany({
       where,
-      select: { provider: true, model: true, agentSlug: true, missionId: true, status: true, errorKind: true, isFallback: true, retryIndex: true, cached: true, latencyMs: true, inputTokens: true, outputTokens: true },
+      select: { provider: true, model: true, agentSlug: true, missionId: true, status: true, errorKind: true, isFallback: true, retryIndex: true, cached: true, latencyMs: true, inputTokens: true, outputTokens: true, purpose: true },
       take: 50_000,
       orderBy: { createdAt: "desc" },
     }),
@@ -157,7 +157,54 @@ export async function performanceData(f: PerfFilter) {
     blocked: rows.filter((r) => r.status === "BLOCKED").length,
     missionsCompleted: missionRows.filter((m) => m.completed).length,
   };
-  return { totals, byModel, byAgent, missions: missionRows, agents, simulated: rows.length > 0 && rows.every((r) => r.provider === "mock") };
+  const stages = tokensByStage(rows, agentName);
+  return { totals, byModel, byAgent, stages, missions: missionRows, agents, simulated: rows.length > 0 && rows.every((r) => r.provider === "mock") };
+}
+
+export const STAGE_LABEL: Record<string, string> = {
+  plan: "Planejamento",
+  execute: "Execução de tarefas",
+  review: "Revisão de tarefas",
+  code_review: "Revisão de código",
+  consolidate: "Consolidação",
+  red_team: "Ataque (Rex)",
+  triage: "Triagem (Bia)",
+};
+
+export interface StageTokens {
+  agent: string;
+  stage: string;
+  label: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  tokens: number;
+  /** fatia do total de tokens da missão (0–100) */
+  share: number;
+  top: boolean;
+}
+
+/** Tokens por agente e etapa, do mais caro para o mais barato; marca a etapa mais cara. */
+export function tokensByStage(calls: { agentSlug: string | null; purpose: string | null; inputTokens: number; outputTokens: number; status: string }[], names: Map<string, string> = new Map()): StageTokens[] {
+  const acc = new Map<string, StageTokens>();
+  let total = 0;
+  for (const c of calls) {
+    if (c.status !== "SUCCESS" && c.status !== "ERROR") continue;
+    const agent = c.agentSlug ? (names.get(c.agentSlug) ?? c.agentSlug) : "—";
+    const stage = c.purpose ?? "outro";
+    const key = `${agent}|${stage}`;
+    const cur = acc.get(key) ?? { agent, stage, label: STAGE_LABEL[stage] ?? stage, calls: 0, inputTokens: 0, outputTokens: 0, tokens: 0, share: 0, top: false };
+    cur.calls += 1;
+    cur.inputTokens += c.inputTokens;
+    cur.outputTokens += c.outputTokens;
+    cur.tokens += c.inputTokens + c.outputTokens;
+    total += c.inputTokens + c.outputTokens;
+    acc.set(key, cur);
+  }
+  const rows = [...acc.values()].sort((a, b) => b.tokens - a.tokens);
+  for (const r of rows) r.share = total ? Math.round((r.tokens / total) * 1000) / 10 : 0;
+  if (rows[0] && rows[0].tokens > 0) rows[0].top = true;
+  return rows;
 }
 
 /** Linha do tempo de uma missão: por agente e chamada a chamada. */
@@ -191,6 +238,7 @@ export async function missionTimeline(missionId: string) {
     perAgent.set(c.agentSlug, cur);
   }
   return {
+    stages: tokensByStage(calls, new Map(agents.map((a) => [a.slug, a.name]))),
     agents: [...perAgent.entries()].map(([slug, v]) => ({ slug, ...v, models: [...v.models] })).sort((a, b) => b.ms - a.ms),
     calls: calls.map((c) => ({
       id: c.id,

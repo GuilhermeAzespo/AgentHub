@@ -118,14 +118,15 @@ No renderizador, piso, luz e sombras vão numa passada de chão; móveis são pr
 |---|---|---|---|
 | `PLAN` | missão RESTRICTED, após o plano | executa o plano | cancela a missão |
 | `SENSITIVE_ACTION` | ferramenta sensível, ou agente com autonomia LOW | a tarefa executa a ação | só aquela tarefa é cancelada; as dependentes seguem |
-| `BUDGET` | custo ou tokens ≥ limite | limite × 1,5 e retoma | missão FAILED |
-| `ITERATION_LIMIT` | iterações ≥ máximo | + iterações e retoma | missão FAILED |
-| `BLOCKED` | plano inválido, tarefas esgotaram tentativas, erro inesperado | tenta de novo as tarefas com falha (ou replaneja) | missão FAILED |
+| `BUDGET` | custo, tokens ou um teto de uso ≥ limite | libera a opção escolhida (pequena ou grande, valor fechado) e retoma | missão CANCELLED, trabalho parcial mantido |
+| `ITERATION_LIMIT` | iterações ≥ máximo | "+5 iterações e até +10 chamadas" ou "+10 e até +20" | missão CANCELLED, trabalho parcial mantido |
+| `NO_PROGRESS` | mesma entrega ou mesma devolução da revisão repetida, N ondas sem tarefa concluída, Vera pedindo os mesmos ajustes, ou o mesmo travamento depois de liberar tentativas | 1 ou 2 tentativas a mais com a orientação do usuário (vai no prompt), com teto fechado de chamadas | missão CANCELLED, trabalho parcial mantido |
+| `BLOCKED` | plano inválido, tarefas esgotaram tentativas, erro inesperado | 1 ou 2 tentativas a mais por tarefa com falha, com teto fechado de chamadas | missão FAILED, trabalho parcial mantido |
 | `MERGE` | entrega de código revisada pela Vera e pelo portão de segurança | **mesclar** (exige testes passando ou aceite do risco, e nenhum crítico/alto aberto) → COMPLETED + checagem de release | **pedir ajustes** (vira tarefa `F<n>` do Kai, retoma) ou **rejeitar** (CANCELLED) |
 | `SECURITY_FIX` | teste regular achou crítico/alto (Bia abre a missão de correção com a tarefa pronta) | cria o workspace e a missão roda (Kai/Otto corrigem → Vera → portão) | missão cancelada; achados seguem abertos no painel |
 | `PROVIDER` | missão sensível só com provedor que usa o conteúdo; chave recusada (401/403/404); nenhum provedor com chave; gratuitos sem cota e sem previsão | libera o provedor nesta missão (sensível) ou tenta de novo depois de corrigir a configuração | missão CANCELLED |
 
-O teto de uso (chamadas, tokens, minutos de modelo) gera um `BUDGET` com o consumo e o novo limite sugerido. Cota gratuita esgotada **com** previsão não gera aprovação: a missão fica `PAUSED` com `waitReason`/`resumeAt`, e o job de `src/lib/llm-jobs.ts` (a cada 30 s) a retoma no horário.
+O teto de uso (chamadas, tokens, minutos de modelo) gera um `BUDGET` com o consumo e duas opções fechadas. Toda aprovação de limite diz exatamente o que libera, mostra o que já foi feito (tarefas, arquivos, commits) e nunca libera sem limite ([src/orchestrator/progress.ts](../src/orchestrator/progress.ts)). Cota gratuita esgotada **com** previsão não gera aprovação: a missão fica `PAUSED` com `waitReason`/`resumeAt`, e o job de `src/lib/llm-jobs.ts` (a cada 30 s) a retoma no horário.
 
 Depois de decidida a última aprovação pendente, a missão vai para `PAUSED` e a API a retoma automaticamente.
 
@@ -167,7 +168,9 @@ O motor conversa com a entrega só pela porta `CodeDeliveryPort` ([src/code/port
 
 ### Proteções contra loop e custo
 
-- **Iterações**: cada onda conta 1 e `maxIterations` é definido por missão.
+- **Iterações**: uma iteração é uma onda (as tarefas prontas rodam em paralelo; cada uma custa em geral 2 chamadas: execução + revisão). `maxIterations` é definido por missão (padrão 12) e anda junto com o teto de chamadas (padrão 40, 15 por agente).
+- **Falta de progresso** (antes do teto): a tarefa que entrega o mesmo texto ou recebe a mesma devolução duas vezes, `MISSION_NO_PROGRESS_WAVES` ondas seguidas (padrão 3) sem tarefa concluída, a Vera pedindo os mesmos ajustes em duas rodadas de código, ou o mesmo travamento depois de liberar tentativas pausam a missão com `NO_PROGRESS`.
+- **Contexto**: saídas de tarefas anteriores, observações e entregas revisadas entram cortadas (começo e fim) no prompt, para não repetir milhares de tokens a cada chamada.
 - **Tetos de uso**: chamadas (missão e por agente), tokens de entrada/saída e minutos de modelo, verificados antes de cada chamada; ao bater, pausa com aprovação `BUDGET`.
 - **Custo e tokens**: verificados antes de cada onda. Uma onda já iniciada termina, então o gasto pode passar um pouco do limite; isso é proposital para não deixar tarefas pela metade.
 - **Timeout por chamada**: `withTimeout` aborta o `AbortSignal` entregue ao provedor e registra um Run `TIMEOUT`.

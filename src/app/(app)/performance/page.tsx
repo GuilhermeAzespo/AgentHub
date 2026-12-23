@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Badge, Card, Empty, PageHeader, SectionTitle, Stat, dateTime, money } from "@/components/ui";
+import { StageTokensTable } from "@/components/StageTokens";
 import { BenchmarkButton } from "@/components/llm/BenchmarkButton";
 import { missionStatusLabel } from "@/domain/labels";
 import { prisma } from "@/persistence/db";
@@ -159,6 +160,11 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       <Card>
         <SectionTitle>Por agente</SectionTitle>
         <PerfTable rows={d.byAgent} first="Agente" />
+      </Card>
+
+      <Card>
+        <SectionTitle>Tokens por agente e etapa</SectionTitle>
+        <StageTokensTable stages={d.stages} />
       </Card>
 
       <Card>

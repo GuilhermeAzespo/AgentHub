@@ -10,7 +10,8 @@ const url = process.env.RECOVERY_TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
 
 d("reconciliação com PostgreSQL", () => {
-  const db = new PrismaClient({ datasources: { db: { url } } });
+  // Criado só quando a suíte roda (sem a variável, nem instancia o cliente).
+  let db: PrismaClient;
   const ids: string[] = [];
   let agentId = "";
   const old = new Date(Date.now() - 60 * 60_000);
@@ -28,6 +29,7 @@ d("reconciliação com PostgreSQL", () => {
   }
 
   beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url } } });
     agentId = (await db.agent.findFirstOrThrow()).id;
   });
   afterAll(async () => {

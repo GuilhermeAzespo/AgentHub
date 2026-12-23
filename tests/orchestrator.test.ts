@@ -103,7 +103,9 @@ describe("proteções", () => {
     await orch.runMission(m.id);
     const [a] = await store.listApprovals({ missionId: m.id, status: "PENDING" });
     const d = await orch.decideApproval(a.id, "REJECTED");
-    expect(d.mission.status).toBe("FAILED");
+    // Encerra mantendo o trabalho parcial (não é falha da equipe).
+    expect(d.mission.status).toBe("CANCELLED");
+    expect(d.mission.lastError).toMatch(/entrega parcial/);
     expect(d.resume).toBe(false);
   });
 

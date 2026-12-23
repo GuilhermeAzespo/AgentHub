@@ -23,7 +23,7 @@ export type TaskStatus =
   | "FAILED"
   | "CANCELLED";
 export type MessageKind = "PLAN" | "DELEGATION" | "PROGRESS" | "RESULT" | "REVIEW" | "SYSTEM" | "FINAL";
-export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER";
+export type ApprovalKind = "PLAN" | "SENSITIVE_ACTION" | "BUDGET" | "ITERATION_LIMIT" | "BLOCKED" | "MERGE" | "SECURITY_FIX" | "PROVIDER" | "NO_PROGRESS";
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type RunKind = "PLAN" | "EXECUTE" | "REVIEW" | "CONSOLIDATE";
 export type RunStatus = "SUCCESS" | "FAILED" | "TIMEOUT";
@@ -97,12 +97,17 @@ export interface MissionRecord {
   stage: string | null;
   /** último erro/motivo de parada */
   lastError: string | null;
+  /** ondas seguidas sem nenhuma tarefa concluída */
+  idleWaves: number;
+  /** assinatura dos ajustes pedidos na última revisão de código */
+  lastReviewSig: string | null;
 }
 
-/** Valores iniciais (conservadores) dos tetos por missão. */
+/** Valores iniciais (conservadores, modelos gratuitos) dos tetos por missão. */
+export const DEFAULT_MAX_ITERATIONS = 12;
 export const DEFAULT_MISSION_CEILINGS = {
-  maxCalls: 60,
-  maxCallsPerAgent: 25,
+  maxCalls: 40,
+  maxCallsPerAgent: 15,
   maxInputTokens: 400_000,
   maxOutputTokens: 100_000,
   maxMinutes: 45,
@@ -131,6 +136,8 @@ export interface TaskRecord {
   claimedBy?: string | null;
   claimedAt?: Date | null;
   heartbeatAt?: Date | null;
+  /** sinais de que a tarefa anda em círculo */
+  stallCount?: number;
   /** ids das tarefas das quais esta depende */
   dependsOn: string[];
 }

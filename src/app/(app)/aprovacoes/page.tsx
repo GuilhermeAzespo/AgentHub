@@ -69,7 +69,7 @@ export default async function ApprovalsPage() {
                   Revisar entrega (diff, testes, preview)
                 </Link>
               ) : (
-                <ApprovalActions approvalId={a.id} />
+                <ApprovalActions approvalId={a.id} kind={a.kind} payload={a.payload} />
               )}
             </div>
           ))}

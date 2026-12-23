@@ -200,6 +200,7 @@ O que a tela mostra vem de uma fonte única ([src/domain/lifecycle.ts](src/domai
 - **Reivindicação idempotente:** uma tarefa só passa de "A fazer" para "Fazendo" por compare-and-set, que grava quem pegou (`claimedBy`) e quando. Um segundo worker nunca executa a mesma tarefa.
 - **Heartbeat:** enquanto roda, o worker dá sinal a cada 15 s (missão e tarefas). Se outra réplica viva está com a missão, ninguém a executa em paralelo.
 - **Reconciliação no boot e watchdog:** ao subir e depois a cada minuto, uma missão "executando" sem sinal vira **Interrompida** (reinício) ou **Travada** (sem sinal), com o motivo e a última etapa. As tarefas que estavam "Fazendo" voltam para a fila. Tarefas e aprovações abertas de missões já encerradas são fechadas com o motivo. Nada é apagado: tudo fica em eventos.
+- **Limites e falta de progresso:** uma iteração é uma onda de tarefas em paralelo (em geral 2 chamadas por tarefa). Os padrões são conservadores (12 iterações, 40 chamadas, 15 por agente) e aparecem na criação da missão. Se a missão andar em círculo (mesma entrega, mesma devolução, mesmos ajustes pedidos, várias iterações sem concluir nada) ela pausa **antes** do teto. Cada aprovação de limite diz exatamente o que libera ("+5 iterações e até +10 chamadas"), mostra o trabalho feito até ali e oferece encerrar mantendo o parcial. Nunca é ilimitado.
 - **Ações:** **Retomar**, **Cancelar** e **Reenfileirar** (tarefas com falha voltam para a fila) aparecem na missão e em Entregas, conforme o estado.
 - **Entregas:** mostram o estado real, o próximo passo, a última atividade e **o que falta** para concluir: arquivos, commits, testes/build (ou o motivo de não rodarem), revisão da Vera, portão de segurança, PR (ou o motivo) e sua aprovação.
 
@@ -492,7 +493,8 @@ Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente
 | `PAID_BUDGET_USD_PER_MISSION` | não | `0` | Orçamento pago por missão. |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | não | — | Provedores pagos (preparados, desligados). |
 | `LLM_PRICES_JSON` | não | — | Preço por milhão de tokens: `{"modelo":{"inputPerMTok":3,"outputPerMTok":15}}`. |
-| `MISSION_MAX_CALLS` / `MISSION_MAX_CALLS_PER_AGENT` | não | `60` / `25` | Tetos de chamadas por missão / por agente. |
+| `MISSION_MAX_CALLS` / `MISSION_MAX_CALLS_PER_AGENT` | não | `40` / `15` | Tetos de chamadas por missão / por agente (o máximo de iterações padrão é 12, ajustável na criação). |
+| `MISSION_NO_PROGRESS_WAVES` | não | `3` | Iterações seguidas sem nenhuma tarefa concluída antes de pausar por falta de progresso. |
 | `MISSION_MAX_INPUT_TOKENS` / `MISSION_MAX_OUTPUT_TOKENS` / `MISSION_MAX_MINUTES` | não | `400000` / `100000` / `45` | Tetos de tokens e minutos de modelo por missão. |
 | `LLM_GEMINI_RPM` / `LLM_GEMINI_CONCURRENCY` (idem `GROQ`, `OPENROUTER`) | não | 10/2, 30/3, 20/2 | Ritmo de cada provedor. |
 | `LLM_MAX_INPUT_CHARS` | não | `24000` | Acima disso o prompt é cortado (com registro). |

@@ -15,7 +15,7 @@ import type {
   TaskRecord,
   ToolInfo,
 } from "@/domain/types";
-import { DEFAULT_MISSION_CEILINGS, TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MISSION_CEILINGS, TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
 import { stallMs } from "@/domain/lifecycle";
 import type { CallMeta, LLMProvider, LLMPurpose } from "@/providers/types";
 import { ProviderDecisionError, QuotaExhaustedError } from "@/providers/types";
@@ -27,6 +27,7 @@ import { parseRedTeam, parseTriage, redTeamPrompt, triagePrompt, type GateItem, 
 import { ownerFor, SEVERITY_LABEL } from "@/security/types";
 import { checkMissionGuards, checkUsageCeilings, MissionPauseError, TimeoutError, withTimeout, type GuardViolation } from "./guards";
 import { approvalRequiredForTool, canUseTool } from "./policy";
+import { isRepeat, ITERATION_MEANING, limitOptions, noProgressWaves, pickOption, safePatch, signature, STALL_REPEATS, type LimitOption } from "./progress";
 import {
   agentSystemPrompt,
   codeReviewPrompt,
@@ -128,7 +129,7 @@ export class Orchestrator {
       autonomy: input.autonomy ?? "SUPERVISED",
       costLimitUsd: input.costLimitUsd ?? this.opts.defaultCostLimitUsd ?? 1,
       tokenLimit: input.tokenLimit ?? this.opts.defaultTokenLimit ?? 200_000,
-      maxIterations: input.maxIterations ?? this.opts.defaultMaxIterations ?? 20,
+      maxIterations: input.maxIterations ?? this.opts.defaultMaxIterations ?? DEFAULT_MAX_ITERATIONS,
       provider: this.provider.id,
       sensitive: !!input.sensitive,
       ...DEFAULT_MISSION_CEILINGS,
@@ -209,22 +210,51 @@ export class Orchestrator {
     /** quem decidiu (e-mail do usuário), registrado na atividade */
     actor?: string,
     /** só para entregas de código (MERGE) */
-    opts: { action?: DeliveryAction; acceptRisk?: boolean } = {},
+    opts: { action?: DeliveryAction; acceptRisk?: boolean; option?: "small" | "large" } = {},
   ): Promise<DecisionResult> {
     const approval = await this.store.getApproval(approvalId);
     if (!approval) throw new Error("Aprovação não encontrada");
     if (approval.status !== "PENDING") throw new Error("Esta aprovação já foi decidida");
     if (approval.kind === "MERGE") return this.decideDelivery(approval, decision, note, actor, opts);
-    const updated = await this.store.updateApproval(approvalId, {
-      status: decision,
-      decisionNote: note?.trim() || null,
-      decidedAt: new Date(),
-    });
     const missionId = approval.missionId;
     const approved = decision === "APPROVED";
     const p = approval.payload ?? {};
+    // Aprovações de limite com opções fechadas: aplica exatamente a opção escolhida.
+    const chosen: LimitOption | null = approved ? pickOption(p.options, opts.option) : null;
+    const cleanNote = note?.trim() || null;
+    const updated = await this.store.updateApproval(approvalId, {
+      status: decision,
+      decisionNote: [chosen ? `Liberado: ${chosen.label}.` : null, cleanNote].filter(Boolean).join(" ") || null,
+      decidedAt: new Date(),
+    });
     let failMission: string | null = null;
+    const keepPartial = (what: string) =>
+      this.endMission(missionId, "CANCELLED", `${what}${actor ? ` por ${actor}` : ""}. O trabalho feito até aqui continua disponível (entrega parcial).`);
 
+    if (chosen && ["ITERATION_LIMIT", "BUDGET", "NO_PROGRESS", "BLOCKED"].includes(approval.kind)) {
+      await this.store.updateMission(missionId, { ...safePatch(chosen.patch), idleWaves: 0, lastError: null, ...(approval.kind === "NO_PROGRESS" ? { lastReviewSig: null } : {}) });
+      if (approval.kind === "NO_PROGRESS" || approval.kind === "BLOCKED") {
+        const retries = Math.max(1, Math.min(3, Number(chosen.retries) || 1));
+        const stuckIds = new Set(Array.isArray(p.stuckTasks) ? (p.stuckTasks as string[]) : []);
+        for (const t of await this.store.listTasks(missionId)) {
+          const stuck = stuckIds.has(t.id) || t.status === "FAILED" || (t.stallCount ?? 0) > 0;
+          if (!stuck || t.status === "DONE" || t.status === "CANCELLED") continue;
+          await this.store.updateTask(t.id, {
+            status: t.status === "AWAITING_APPROVAL" ? t.status : "TODO",
+            attempts: Math.max(0, t.maxAttempts - retries),
+            stallCount: 0,
+            ...(cleanNote ? { reviewNotes: [t.reviewNotes, `Orientação do usuário: ${cleanNote}`].filter(Boolean).join("\n").slice(-4000) } : {}),
+          });
+        }
+        if (approval.kind === "NO_PROGRESS" && p.source === "code_review") {
+          const ctx = await this.loadContext();
+          await this.createFixTask(missionId, ctx, [`Ajustes que a Vera pediu de novo:`, String(p.requested ?? ""), cleanNote ? `Orientação do usuário: ${cleanNote}` : ""].filter(Boolean).join("\n"), "revisão repetida");
+        }
+      }
+      await this.store.addEvent({ missionId, type: "LIMIT_RAISED", summary: `${actor ?? "Usuário"} liberou: ${chosen.label}.`, data: { kind: approval.kind, option: chosen.key, patch: chosen.patch } });
+    } else if (!approved && ["ITERATION_LIMIT", "BUDGET", "NO_PROGRESS"].includes(approval.kind) && Array.isArray(p.options)) {
+      await keepPartial(approval.kind === "NO_PROGRESS" ? "Missão encerrada sem progresso" : "Missão encerrada no limite");
+    } else
     switch (approval.kind) {
       case "PLAN":
         if (!approved) await this.endMission(missionId, "CANCELLED", "Plano recusado pelo usuário.");
@@ -281,11 +311,12 @@ export class Orchestrator {
         } else failMission = "Usuário não autorizou mais iterações.";
         break;
       case "BLOCKED":
+        // (aprovações antigas, sem opções fechadas)
         if (approved) {
           for (const t of await this.store.listTasks(missionId)) {
-            if (t.status === "FAILED") await this.store.updateTask(t.id, { status: "TODO", attempts: 0 });
+            if (t.status === "FAILED") await this.store.updateTask(t.id, { status: "TODO", attempts: Math.max(0, t.maxAttempts - 1), stallCount: 0 });
           }
-        } else failMission = "Usuário encerrou a missão travada.";
+        } else failMission = "Usuário encerrou a missão travada. O trabalho feito até aqui continua disponível.";
         break;
       case "SECURITY_FIX":
         // Aprovar: a rota cria o workspace e a missão roda a tarefa de correção já criada.
@@ -482,9 +513,32 @@ export class Orchestrator {
         });
         // Tarefas prontas são independentes entre si: rodam em paralelo. Todas
         // terminam antes de tratar uma pausa (cota/decisão/teto), sem corrida.
+        const doneBefore = tasks.filter((t) => t.status === "DONE").length;
         const results = await Promise.allSettled(ready.map((t) => this.executeTask(mission!, t, tasks, ctx)));
         const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);
         if (rejected.length) throw rejected.find((e) => e instanceof MissionPauseError) ?? rejected[0];
+
+        // Detecção de falta de progresso: pausa ANTES do teto, com opções fechadas.
+        const after = await this.store.listTasks(missionId);
+        const progressed = after.filter((t) => t.status === "DONE").length > doneBefore || after.length > tasks.length;
+        const fresh = (await this.store.getMission(missionId))!;
+        if (fresh.status !== "RUNNING") continue;
+        const idleWaves = progressed ? 0 : fresh.idleWaves + 1;
+        if (idleWaves !== fresh.idleWaves) await this.store.updateMission(missionId, { idleWaves });
+        const looping = after.filter((t) => (t.stallCount ?? 0) >= STALL_REPEATS && t.status !== "DONE" && t.status !== "CANCELLED");
+        if (looping.length) {
+          return this.raiseNoProgress(
+            missionId,
+            ctx,
+            `${looping.map((t) => `"${t.title}"`).join(", ")} ${looping.length > 1 ? "estão" : "está"} andando em círculo: a mesma entrega ou a mesma devolução da revisão se repetiu.`,
+            looping,
+          );
+        }
+        // Só quando o laço continuaria (há tarefa pronta); sem nenhuma, o caminho é o bloqueio com o motivo real.
+        if (idleWaves >= noProgressWaves() && readyTasks(after).length > 0) {
+          const open = after.filter((t) => t.status === "TODO" || t.status === "FAILED");
+          return this.raiseNoProgress(missionId, ctx, `${idleWaves} iterações seguidas sem nenhuma tarefa concluída.`, open);
+        }
       }
     } catch (err) {
       if (err instanceof MissionPauseError) return this.pauseMission(missionId, err);
@@ -738,7 +792,12 @@ export class Orchestrator {
       }
     }
 
-    await this.store.updateTask(task.id, { status: "IN_REVIEW", output });
+    // Mesma entrega da tentativa anterior = sinal de que a tarefa anda em círculo.
+    const repeated = isRepeat(task.output, output);
+    await this.store.updateTask(task.id, { status: "IN_REVIEW", output, ...(repeated ? { stallCount: (task.stallCount ?? 0) + 1 } : {}) });
+    if (repeated) {
+      await this.store.addEvent({ missionId: mission.id, taskId: task.id, agentId: agent.id, type: "TASK_REPEATED", summary: `${agent.name} entregou "${task.title}" igual à tentativa anterior.` });
+    }
     await this.store.addMessage({
       missionId: mission.id,
       taskId: task.id,
@@ -797,7 +856,10 @@ export class Orchestrator {
         summary: `${reviewer.name} aprovou "${task.title}".`,
       });
     } else {
-      await this.store.updateTask(task.id, { reviewNotes: verdict.notes });
+      // Mesma devolução da revisão anterior = sinal de que a tarefa anda em círculo.
+      const fresh = await this.store.getTask(task.id);
+      const sameNotes = isRepeat(task.reviewNotes, verdict.notes);
+      await this.store.updateTask(task.id, { reviewNotes: verdict.notes, ...(sameNotes ? { stallCount: (fresh?.stallCount ?? 0) + 1 } : {}) });
       await this.store.addEvent({
         missionId: mission.id,
         taskId: task.id,
@@ -884,6 +946,22 @@ export class Orchestrator {
     });
 
     if (!verdict.approved && round < MAX_REVIEW_ROUNDS) {
+      // Pingue-pongue: a Vera pede exatamente os mesmos ajustes da rodada anterior.
+      const requested = [...verdict.requestedChanges, ...failedCmds.map((c) => `Comando falhando: ${c.command}`)].join("\n");
+      const sig = signature(requested);
+      const prevSig = (await this.store.getMission(mission.id))?.lastReviewSig ?? null;
+      if (prevSig && prevSig === sig) {
+        await code.setStatus(mission.id, "IN_PROGRESS");
+        return this.raiseNoProgress(
+          mission.id,
+          ctx,
+          `${reviewer.name} pediu os mesmos ajustes na rodada ${round} e na anterior: a correção não está resolvendo (${verdict.requestedChanges.slice(0, 3).join("; ") || "testes falhando"}).`,
+          [],
+          "code_review",
+          { requested },
+        );
+      }
+      await this.store.updateMission(mission.id, { lastReviewSig: sig });
       await this.createFixTask(
         mission.id,
         ctx,
@@ -1348,7 +1426,6 @@ export class Orchestrator {
 
   private async raiseGuard(missionIn: MissionRecord, v: GuardViolation, ctx: Ctx): Promise<MissionRecord> {
     const mission = (await this.store.getMission(missionIn.id)) ?? missionIn;
-    const grow = (n: number) => Math.ceil(n * 1.5);
     const usage = {
       calls: mission.calls,
       inputTokens: mission.inputTokens,
@@ -1356,44 +1433,76 @@ export class Orchestrator {
       modelMinutes: round(mission.modelMs / 60_000, 1),
       costUsd: round(mission.totalCostUsd, 4),
     };
-    let payload: Record<string, unknown>;
-    let title: string;
-    if (v.kind === "BUDGET") {
-      title = "Orçamento da missão atingido";
-      payload = {
-        currentCostUsd: mission.totalCostUsd,
-        currentTokens: mission.totalTokens,
-        suggestedCostLimitUsd: round(Math.max(mission.costLimitUsd, mission.totalCostUsd) * 1.5, 4),
-        suggestedTokenLimit: grow(Math.max(mission.tokenLimit, mission.totalTokens)),
-      };
-    } else if (v.kind === "USAGE") {
-      const s: Record<typeof v.limit, [string, number, string]> = {
-        calls: ["suggestedMaxCalls", grow(mission.maxCalls), "Teto de chamadas atingido"],
-        agentCalls: ["suggestedMaxCallsPerAgent", grow(mission.maxCallsPerAgent), `Teto de chamadas por agente atingido${v.agentName ? ` (${v.agentName})` : ""}`],
-        inputTokens: ["suggestedMaxInputTokens", grow(mission.maxInputTokens), "Teto de tokens de entrada atingido"],
-        outputTokens: ["suggestedMaxOutputTokens", grow(mission.maxOutputTokens), "Teto de tokens de saída atingido"],
-        minutes: ["suggestedMaxMinutes", grow(mission.maxMinutes), "Tempo máximo de modelo atingido"],
-      };
-      const [field, value, t] = s[v.limit];
-      title = t;
-      payload = { limit: v.limit, usage, [field]: value };
-    } else {
-      title = "Limite de iterações atingido";
-      payload = { suggestedMaxIterations: mission.maxIterations + Math.max(5, Math.ceil(mission.maxIterations / 2)) };
-    }
+    const titles: Record<string, string> = {
+      ITERATION_LIMIT: "Limite de iterações atingido",
+      BUDGET: "Limite de custo/tokens da missão atingido",
+      calls: "Teto de chamadas atingido",
+      agentCalls: `Teto de chamadas por agente atingido${v.kind === "USAGE" && v.agentName ? ` (${v.agentName})` : ""}`,
+      inputTokens: "Teto de tokens de entrada atingido",
+      outputTokens: "Teto de tokens de saída atingido",
+      minutes: "Tempo máximo de modelo atingido",
+    };
+    const title = v.kind === "USAGE" ? titles[v.limit] : titles[v.kind];
+    const options = limitOptions(v.kind, mission, v.kind === "USAGE" ? { limit: v.limit, agentName: v.agentName } : {});
     const consumption = `Consumo até aqui: ${usage.calls} chamada(s), ${usage.inputTokens} tokens de entrada, ${usage.outputTokens} de saída, ${usage.modelMinutes} min de modelo, US$ ${usage.costUsd.toFixed(4)}.`;
     // Tarefas em andamento voltam para a fila (sem perder tentativa).
     await this.requeueInFlight(mission.id, ctx);
+    const partial = await this.partialWork(mission.id);
     await this.store.createApproval({
       missionId: mission.id,
       requestedById: ctx.orchestrator.id,
       kind: v.kind === "USAGE" ? "BUDGET" : v.kind,
       title,
-      reason: `${v.message} ${consumption} A missão foi pausada. Aprovar aumenta o limite e retoma; recusar encerra a missão.`,
-      payload,
+      reason: [
+        v.message,
+        consumption,
+        v.kind === "ITERATION_LIMIT" ? ITERATION_MEANING : "",
+        `Feito até aqui: ${partial.text}.`,
+        `Escolha quanto liberar (${options.map((o) => o.label).join(" ou ")}) ou encerre a missão mantendo o trabalho parcial.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      payload: { limit: v.kind === "USAGE" ? v.limit : v.kind, usage, options, partial: partial.data },
     });
-    await this.store.addEvent({ missionId: mission.id, type: "GUARD_TRIGGERED", summary: v.message, data: payload });
-    return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL" });
+    await this.store.addEvent({ missionId: mission.id, type: "GUARD_TRIGGERED", summary: v.message, data: { usage, options: options.map((o) => o.label) } });
+    return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL", stage: null, lastError: v.message });
+  }
+
+  /** O que já foi feito (tarefas concluídas, arquivos e commits), para as decisões de limite. */
+  private async partialWork(missionId: string) {
+    const tasks = await this.store.listTasks(missionId);
+    const done = tasks.filter((t) => t.status === "DONE").length;
+    const code = this.code?.partialSummary ? await this.code.partialSummary(missionId).catch(() => null) : null;
+    const data = { doneTasks: done, totalTasks: tasks.length, changes: code?.changes ?? null, commits: code?.commits ?? null };
+    const text = [`${done} de ${tasks.length} tarefa(s) concluída(s)`, code ? `${code.changes} arquivo(s) e ${code.commits} commit(s) na entrega` : ""].filter(Boolean).join(", ");
+    return { data, text };
+  }
+
+  /**
+   * Missão andando em círculo (mesma saída, mesma devolução, mesmos ajustes
+   * pedidos, nenhuma tarefa concluída em várias ondas): pausa ANTES do teto,
+   * com o que já foi feito e opções fechadas.
+   */
+  private async raiseNoProgress(missionId: string, ctx: Ctx, why: string, stuck: TaskRecord[], source: "tasks" | "code_review" | "blocked" = "tasks", extra: Record<string, unknown> = {}): Promise<MissionRecord> {
+    const mission = (await this.store.getMission(missionId))!;
+    await this.requeueInFlight(missionId, ctx);
+    const options = limitOptions("NO_PROGRESS", mission);
+    const partial = await this.partialWork(missionId);
+    await this.store.createApproval({
+      missionId,
+      requestedById: ctx.orchestrator.id,
+      kind: "NO_PROGRESS",
+      title: `Missão "${mission.title}" parou de avançar`,
+      reason: [
+        `${why}`,
+        `Pausei antes de gastar mais (${mission.iterations}/${mission.maxIterations} iterações, ${mission.calls}/${mission.maxCalls} chamadas).`,
+        `Feito até aqui: ${partial.text}.`,
+        "Escreva uma orientação para a equipe (ela vai junto com a próxima tentativa) e escolha quanto liberar, ou encerre mantendo o trabalho parcial.",
+      ].join(" "),
+      payload: { source, why, stuckTasks: stuck.map((t) => t.id), stuckKeys: stuck.map((t) => t.key), options, partial: partial.data, ...extra },
+    });
+    await this.store.addEvent({ missionId, type: "NO_PROGRESS", summary: why, data: { source, tasks: stuck.map((t) => t.key) } });
+    return this.store.updateMission(missionId, { status: "AWAITING_APPROVAL", stage: null, lastError: why.slice(0, 1000) });
   }
 
   /** Tarefas que estavam no meio (execução ou revisão) voltam para a fila sem gastar tentativa. */
@@ -1470,13 +1579,23 @@ export class Orchestrator {
     return m;
   }
 
-  private async block(mission: MissionRecord, ctx: Ctx, reason: string): Promise<MissionRecord> {
+  private async block(missionIn: MissionRecord, ctx: Ctx, reason: string): Promise<MissionRecord> {
+    const mission = (await this.store.getMission(missionIn.id)) ?? missionIn;
+    const failed = (await this.store.listTasks(mission.id)).filter((t) => t.status === "FAILED");
+    // Mesmo travamento de novo depois de você liberar mais tentativas = sem progresso.
+    const before = (await this.store.listApprovals({ missionId: mission.id })).filter((a) => a.kind === "BLOCKED" && a.status === "APPROVED");
+    if (before.some((a) => isRepeat(String(a.payload?.why ?? ""), reason))) {
+      return this.raiseNoProgress(mission.id, ctx, `A missão travou de novo pelo mesmo motivo depois de você liberar mais tentativas: ${reason}`, failed, "blocked");
+    }
+    const options = limitOptions("BLOCKED", mission, { stuckTasks: failed.length });
+    const partial = await this.partialWork(mission.id);
     await this.store.createApproval({
       missionId: mission.id,
       requestedById: ctx.orchestrator.id,
       kind: "BLOCKED",
       title: `Missão "${mission.title}" travou`,
-      reason: `${reason} Aprovar tenta novamente as tarefas que falharam; recusar encerra a missão.`,
+      reason: `${reason} Feito até aqui: ${partial.text}. ${failed.length ? `Escolha: ${options.map((o) => o.label).join(" ou ")}; ou` : "Você pode"} encerrar a missão mantendo o trabalho parcial.`,
+      payload: { why: reason, stuckTasks: failed.map((t) => t.id), stuckKeys: failed.map((t) => t.key), ...(failed.length ? { options } : {}), partial: partial.data },
     });
     await this.store.addEvent({ missionId: mission.id, type: "MISSION_BLOCKED", summary: reason });
     return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL", lastError: reason.slice(0, 1000), stage: null });

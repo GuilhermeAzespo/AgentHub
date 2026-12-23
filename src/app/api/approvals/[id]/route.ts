@@ -12,6 +12,8 @@ const schema = z.object({
   /** entregas de código: merge | changes | reject, e aceite do risco */
   action: z.enum(["merge", "changes", "reject"]).optional(),
   acceptRisk: z.boolean().optional(),
+  /** aprovações de limite: qual opção fechada liberar */
+  option: z.enum(["small", "large"]).optional(),
 });
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -21,9 +23,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Decisão inválida" }, { status: 400 });
   try {
-    const { decision, note, action, acceptRisk } = parsed.data;
+    const { decision, note, action, acceptRisk, option } = parsed.data;
     await prepareSecurityFix(id, decision);
-    const result = await getOrchestrator().decideApproval(id, decision, note, user.email, { action, acceptRisk });
+    const result = await getOrchestrator().decideApproval(id, decision, note, user.email, { action, acceptRisk, option });
     if (result.resume) runInBackground(result.mission.id);
     if (result.approval.kind === "MERGE" && result.approval.status === "APPROVED") await releaseCheckAfterMerge(result.mission.id);
     return NextResponse.json({ status: result.approval.status, missionStatus: result.mission.status, resumed: result.resume });

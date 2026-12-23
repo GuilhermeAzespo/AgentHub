@@ -12,7 +12,22 @@ export interface RepoOption {
   defaultBranch: string;
 }
 
-export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: { repositories?: RepoOption[]; defaultRepositoryId?: string }) {
+export interface MissionLimitDefaults {
+  maxIterations: number;
+  maxCalls: number;
+  maxCallsPerAgent: number;
+  iterationMeaning: string;
+}
+
+export function NewMissionForm({
+  repositories = [],
+  defaultRepositoryId = "",
+  limits = { maxIterations: 12, maxCalls: 40, maxCallsPerAgent: 15, iterationMeaning: "" },
+}: {
+  repositories?: RepoOption[];
+  defaultRepositoryId?: string;
+  limits?: MissionLimitDefaults;
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +47,7 @@ export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: 
       deadline: f.get("deadline") || null,
       costLimitUsd: Number(f.get("costLimitUsd")),
       maxIterations: Number(f.get("maxIterations")),
+      maxCalls: Number(f.get("maxCalls")),
       autonomy: f.get("autonomy"),
       start: true,
       sensitive: f.get("sensitive") === "on",
@@ -112,7 +128,7 @@ export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: 
           )}
         </div>
       </div>
-      <div className="grid gap-5 sm:grid-cols-3">
+      <div className="grid gap-5 sm:grid-cols-2">
         <div className="grid gap-2">
           <label className="label" htmlFor="deadline">Prazo</label>
           <DatePicker id="deadline" name="deadline" min="today" />
@@ -121,11 +137,24 @@ export function NewMissionForm({ repositories = [], defaultRepositoryId = "" }: 
           <label className="label" htmlFor="costLimitUsd">Limite de custo (US$)</label>
           <input id="costLimitUsd" name="costLimitUsd" type="number" min="0.01" step="0.01" defaultValue="1.00" required className="input" />
         </div>
-        <div className="grid gap-2">
-          <label className="label" htmlFor="maxIterations">Máx. de iterações</label>
-          <input id="maxIterations" name="maxIterations" type="number" min="1" max="200" defaultValue="20" required className="input" />
-        </div>
       </div>
+      <fieldset className="grid gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+        <legend className="label px-1">Limites da missão (sempre fechados)</legend>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div className="grid gap-2">
+            <label className="label" htmlFor="maxIterations">Máx. de iterações</label>
+            <input id="maxIterations" name="maxIterations" type="number" min="1" max="50" defaultValue={limits.maxIterations} required className="input" aria-describedby="limits-help" />
+          </div>
+          <div className="grid gap-2">
+            <label className="label" htmlFor="maxCalls">Máx. de chamadas aos modelos</label>
+            <input id="maxCalls" name="maxCalls" type="number" min="5" max="200" defaultValue={limits.maxCalls} required className="input" aria-describedby="limits-help" />
+          </div>
+        </div>
+        <p id="limits-help" className="text-xs text-slate-500">
+          {limits.iterationMeaning} Teto por agente: {limits.maxCallsPerAgent} chamadas. Se a missão parar de avançar ou chegar no limite, ela pausa e
+          pergunta quanto liberar, com o trabalho feito até ali.
+        </p>
+      </fieldset>
       <fieldset className="grid gap-2">
         <legend className="label mb-2">Nível de autonomia</legend>
         <div className="grid gap-2 sm:grid-cols-2">

@@ -3,6 +3,7 @@
 // entram pela IA (MockProvider no modo simulação); o resto é ferramenta.
 // SOMENTE NO SERVIDOR.
 import { prisma } from "@/persistence/db";
+import { DEFAULT_MAX_ITERATIONS } from "@/domain/types";
 import { PrismaStore } from "@/persistence/prisma-store";
 import type { LLMProvider } from "@/providers/types";
 import { getCodeDelivery, getSecurityService, serverProvider } from "@/lib/runtime";
@@ -307,7 +308,7 @@ async function openFixMission(repositoryId: string, scanId: string) {
     autonomy: "SUPERVISED",
     costLimitUsd: Number(process.env.DEFAULT_COST_LIMIT_USD) || 1,
     tokenLimit: 200_000,
-    maxIterations: 20,
+    maxIterations: DEFAULT_MAX_ITERATIONS,
     provider: provider.id,
   });
   const [task] = await store.createTasks(mission.id, [

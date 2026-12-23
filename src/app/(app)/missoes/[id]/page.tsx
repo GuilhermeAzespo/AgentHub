@@ -5,6 +5,8 @@ import { isMissionRunning } from "@/orchestrator/engine";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { ApprovalActions, LifeActions } from "@/components/Actions";
 import { deriveMissionLife } from "@/domain/lifecycle";
+import { ITERATION_MEANING } from "@/orchestrator/progress";
+import { StageTokensTable } from "@/components/StageTokens";
 import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/components/MissionBits";
 import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateOnly, money, timeOnly } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
@@ -81,9 +83,10 @@ export default async function MissionDetailPage({
           <div className="mt-4">
             <Progress tasks={m.tasks} />
           </div>
-          <div className="mt-3 text-xs text-slate-500">
-            Iterações {m.iterations}/{m.maxIterations}
+          <div className="mt-3 text-xs text-slate-500" title={ITERATION_MEANING}>
+            Iterações {m.iterations}/{m.maxIterations} · chamadas {m.calls}/{m.maxCalls}
           </div>
+          <div className="mt-1 text-[11px] text-slate-600">{ITERATION_MEANING}</div>
         </Card>
         <Card>
           <div className="label">Custo {isMock && "(simulado)"}</div>
@@ -129,7 +132,7 @@ export default async function MissionDetailPage({
                   </Link>
                 )
               ) : (
-                <ApprovalActions approvalId={a.id} />
+                <ApprovalActions approvalId={a.id} kind={a.kind} payload={a.payload} />
               )}
             </div>
           ))}
@@ -216,6 +219,11 @@ async function PerformanceSection({ m }: { m: MissionDetail }) {
         <p className="mt-3 text-xs text-slate-500">
           Limite por agente: {m.maxCallsPerAgent} chamadas. {m.sensitive ? (m.allowDataUse ? "Missão sensível — uso de provedores que treinam com dados foi autorizado." : "Missão sensível — provedores que podem usar os dados (Gemini gratuito) ficam bloqueados.") : ""}
         </p>
+      </Card>
+
+      <Card>
+        <SectionTitle>Tokens por agente e etapa</SectionTitle>
+        <StageTokensTable stages={t.stages} limit={30} />
       </Card>
 
       <Card>

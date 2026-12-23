@@ -44,6 +44,20 @@ export function planPrompt(mission: MissionRecord, team: AgentProfile[], tools: 
     .join("\n");
 }
 
+/**
+ * Corta textos longos mantendo começo e fim (onde costumam estar o resumo e a
+ * conclusão). Menos contexto repetido = menos tokens de entrada por chamada.
+ */
+export function clip(text: string | null | undefined, max: number): string {
+  const s = text ?? "";
+  if (s.length <= max) return s;
+  const head = Math.floor(max * 0.7);
+  return `${s.slice(0, head)}\n… (${s.length - max} caracteres omitidos) …\n${s.slice(-(max - head))}`;
+}
+
+/** Limites de contexto por bloco do prompt. */
+export const CONTEXT_LIMITS = { depOutput: 2_500, reviewNotes: 2_000, reviewOutput: 16_000, consolidateOutput: 3_000, files: 200 };
+
 export function executePrompt(
   mission: MissionRecord,
   task: TaskRecord,
@@ -53,15 +67,15 @@ export function executePrompt(
 ): string {
   return [
     workspace
-      ? `${FILE_FORMAT_INSTRUCTIONS}\nBranch da missão: ${workspace.branch}\nArquivos atuais do projeto:\n${workspace.files.slice(0, 300).join("\n")}`
+      ? `${FILE_FORMAT_INSTRUCTIONS}\nBranch da missão: ${workspace.branch}\nArquivos atuais do projeto:\n${workspace.files.slice(0, CONTEXT_LIMITS.files).join("\n")}${workspace.files.length > CONTEXT_LIMITS.files ? `\n… e mais ${workspace.files.length - CONTEXT_LIMITS.files} arquivo(s)` : ""}`
       : "",
     `Missão: ${mission.title} — ${mission.objective}`,
     `Sua tarefa: ${task.title}`,
     task.description,
     `Critério de aceite: ${task.acceptanceCriteria}`,
     tool ? `Ferramenta disponível: ${tool.name}` : "",
-    deps.length ? "Resultados das tarefas anteriores:\n" + deps.map((d) => `### ${d.title}\n${d.output ?? ""}`).join("\n") : "",
-    task.reviewNotes ? `A revisão devolveu sua entrega anterior com estas observações: ${task.reviewNotes}` : "",
+    deps.length ? "Resultados das tarefas anteriores:\n" + deps.map((d) => `### ${d.title}\n${clip(d.output, CONTEXT_LIMITS.depOutput)}`).join("\n") : "",
+    task.reviewNotes ? `A revisão devolveu sua entrega anterior com estas observações (não repita a mesma entrega): ${clip(task.reviewNotes, CONTEXT_LIMITS.reviewNotes)}` : "",
     "Entregue o resultado completo da tarefa.",
   ]
     .filter(Boolean)
@@ -72,7 +86,7 @@ export function reviewPrompt(task: TaskRecord, output: string): string {
   return [
     `Revise a entrega da tarefa "${task.title}".`,
     `Critério de aceite: ${task.acceptanceCriteria}`,
-    `Entrega:\n${output}`,
+    `Entrega:\n${clip(output, CONTEXT_LIMITS.reviewOutput)}`,
     'Responda APENAS com JSON: {"approved": boolean, "notes": string}',
   ].join("\n\n");
 }
@@ -81,7 +95,7 @@ export function consolidatePrompt(mission: MissionRecord, tasks: TaskRecord[]): 
   return [
     `Consolide o resultado final da missão "${mission.title}" para o usuário.`,
     `Objetivo: ${mission.objective}`,
-    ...tasks.map((t) => `### ${t.title} (${t.status})\n${t.output ?? "(sem entrega)"}`),
+    ...tasks.map((t) => `### ${t.title} (${t.status})\n${t.output ? clip(t.output, CONTEXT_LIMITS.consolidateOutput) : "(sem entrega)"}`),
     "Escreva um resumo executivo em Markdown: o que foi feito, resultado, riscos e próximos passos.",
   ].join("\n\n");
 }

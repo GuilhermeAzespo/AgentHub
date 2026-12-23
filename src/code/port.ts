@@ -49,6 +49,8 @@ export interface PreparedDelivery {
 
 export interface CodeDeliveryPort {
   getWorkspace(missionId: string): Promise<WorkspaceInfo | null>;
+  /** trabalho parcial já feito (mostrado nas aprovações de limite) */
+  partialSummary?(missionId: string): Promise<{ changes: number; commits: number }>;
   /** árvore atual do projeto (para o prompt dos agentes) */
   projectFiles(missionId: string): Promise<string[]>;
   applyTaskOutput(p: {

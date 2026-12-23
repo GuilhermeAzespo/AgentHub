@@ -61,7 +61,7 @@ describe("guards", () => {
     runnerId: null,
     heartbeatAt: null,
     stage: null,
-    lastError: null,
+    lastError: null, idleWaves: 0, lastReviewSig: null,
     costLimitUsd: 1,
     tokenLimit: 1000,
     maxIterations: 5,

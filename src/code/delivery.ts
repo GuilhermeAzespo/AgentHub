@@ -112,6 +112,11 @@ export class PrismaCodeDelivery implements CodeDeliveryPort {
   // Porta do orquestrador
   // ------------------------------------------------------------------
 
+  async partialSummary(missionId: string): Promise<{ changes: number; commits: number }> {
+    const ws = await this.db.missionWorkspace.findUnique({ where: { missionId }, select: { _count: { select: { changes: true, commits: true } } } });
+    return { changes: ws?._count.changes ?? 0, commits: ws?._count.commits ?? 0 };
+  }
+
   async getWorkspace(missionId: string): Promise<WorkspaceInfo | null> {
     const ws = await this.db.missionWorkspace.findUnique({ where: { missionId } });
     return ws ? { id: ws.id, status: ws.status, reviewRounds: ws.reviewRounds, isSimulated: ws.isSimulated, branch: ws.branch } : null;
