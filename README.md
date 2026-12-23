@@ -281,6 +281,16 @@ A Vera devolve a 1ª versão do Kai, ele acrescenta os testes, e os comandos apa
 - Destrava com **correção + reteste aprovado**, ou com **aceite de risco explícito**: justificativa (mín. 10 caracteres) e data de expiração (máx. 90 dias), registrados com seu e-mail. **Depois da data, o bloqueio volta sozinho** (e gera um aviso).
 - **Médio e baixo** seguem com tarefa e prazo de correção visíveis na entrega (padrão: médio 14 dias, baixo 30).
 
+**Achados sem duplicata e falso positivo com justificativa**
+
+- **Impressão digital estável:** regra + projeto/alvo + arquivo/rota normalizado + identificador. O número da linha, os ids de rota e a query string não entram. Os achados do Rex usam CWE + local normalizado, porque o título muda a cada rodada. Quando a mesma falha reaparece, o achado existente ganha "visto N vezes / última vez" e não vira uma linha nova.
+- **Reconciliação no boot** (idempotente): duplicados antigos são mesclados ao achado original (status *Duplicado*, com histórico) e avisos repetidos são encerrados.
+- **Avisos:** um por falha (projeto + impressão digital). Em Aprovações, avisos iguais viram um cartão com "N ocorrências". "Marcar como visto" só encerra o aviso. A lista **Críticos/altos ainda abertos** vem dos achados, então só sai dela o que foi corrigido com reteste, o falso positivo justificado ou o risco aceito com prazo.
+- **Falso positivo:** quando você ou a Bia marcam um falso positivo, nasce uma **supressão** por impressão digital, com motivo, responsável e validade (180 dias). Ela vale para as próximas checagens e para outras entregas do projeto. Vencida ou revogada (reabrir o achado revoga), a falha volta a contar e a bloquear.
+- **Regras de contexto da Bia:** linha que define a regra do próprio scanner, código de teste/fixture (nunca para segredos) e placeholder em arquivo modelo (`.env.example` com `localhost`, `changeme`, usuário = senha). Esses achados ficam registrados como falso positivo justificado; não somem.
+- **Mesmos números em todo lugar:** painel, PDF e recomendações contam os achados ativos do projeto, um por impressão digital. Críticos/altos de entregas em andamento aparecem à parte, porque bloqueiam a entrega e não o score. O PDF tem a seção "Como os números foram contados", com duplicados mesclados, reincidências, falsos positivos e riscos aceitos.
+- **TLS:** a verificação de certificado fica sempre ligada. Com certificado inválido, o AgentHub só lê os cabeçalhos para registrar o problema e **nunca envia a credencial de teste** por uma conexão sem verificação.
+
 **Testes regulares** (por projeto, fuso America/Sao_Paulo, editáveis em **Segurança → Testes regulares**):
 
 | Frequência | Padrão | O que roda |

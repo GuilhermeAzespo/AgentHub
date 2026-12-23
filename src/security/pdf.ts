@@ -737,8 +737,12 @@ function conclusion(w: Writer) {
     w.bullets(d.fixed.map((f) => `[${SEVERITY_LABEL[f.severity]}] ${f.title}`));
   }
   if (d.falsePositives.length) {
-    w.h2("Descartados pela Bia (falso positivo ou duplicado)");
-    w.bullets(d.falsePositives.map((f) => `**${f.title}** — ${f.justification}`));
+    w.h2("Falsos positivos justificados (não contam)");
+    w.bullets(d.falsePositives.map((f) => `**${f.title}** — ${f.justification} (${f.origin})`));
+  }
+  if (d.reconciliation.length) {
+    w.h2("Como os números foram contados");
+    w.bullets(d.reconciliation);
   }
 }
 

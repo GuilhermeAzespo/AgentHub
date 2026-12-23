@@ -7,12 +7,51 @@ import { countBySeverity, effectiveStatus, isActive, isBlocking, securityScore, 
 const OPEN_STATUSES: FindingStatus[] = ["OPEN", "IN_FIX", "AWAITING_RETEST", "RISK_ACCEPTED"];
 
 export async function openSecurityAlertsCount(): Promise<number> {
-  return prisma.securityAlert.count({ where: { acknowledgedAt: null } }).catch(() => 0);
+  // Conta avisos agrupados (a mesma falha repetida é um aviso só), como a tela mostra.
+  const list = await prisma.securityAlert.findMany({ where: { acknowledgedAt: null }, select: { id: true, kind: true, title: true, repositoryId: true, createdAt: true }, take: 500 }).catch(() => []);
+  return groupAlerts(list).length;
 }
 
 export async function openSecurityAlerts(take = 20) {
-  return prisma.securityAlert.findMany({ where: { acknowledgedAt: null }, orderBy: { createdAt: "desc" }, take });
+  const list = await prisma.securityAlert.findMany({ where: { acknowledgedAt: null }, orderBy: { createdAt: "desc" }, take: 200 });
+  return groupAlerts(list).slice(0, take);
 }
+
+/** Agrupa avisos iguais (mesmo tipo + título + projeto): um cartão com "N ocorrências". */
+export function groupAlerts<T extends { id: string; kind: string; title: string; repositoryId: string | null; createdAt: Date; seenCount?: number | null; lastSeenAt?: Date | null }>(list: T[]) {
+  const groups = new Map<string, T & { ids: string[]; occurrences: number; lastAt: Date }>();
+  for (const a of list) {
+    const k = `${a.kind}|${a.repositoryId ?? ""}|${a.title.trim().toLowerCase()}`;
+    const last = a.lastSeenAt ?? a.createdAt;
+    const g = groups.get(k);
+    if (!g) groups.set(k, { ...a, ids: [a.id], occurrences: a.seenCount ?? 1, lastAt: last });
+    else {
+      g.ids.push(a.id);
+      g.occurrences += a.seenCount ?? 1;
+      if (last > g.lastAt) g.lastAt = last;
+    }
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Críticos/altos ainda abertos (projeto e entregas em andamento). Vem dos achados,
+ * não dos avisos: "marcar como visto" não tira nada daqui.
+ */
+export async function openBlockingFindings(take = 20) {
+  const list = await prisma.securityFinding.findMany({
+    where: { severity: { in: ["CRITICAL", "HIGH"] }, status: { in: ["OPEN", "IN_FIX", "AWAITING_RETEST", "RISK_ACCEPTED"] } },
+    include: { repository: { select: { id: true, name: true } }, workspace: { select: { status: true, missionId: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  const now = new Date();
+  return list
+    .filter((f) => isBlocking(f, now) && (!f.workspace || OPEN_DELIVERY.includes(f.workspace.status)))
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
+    .slice(0, take);
+}
+
+const OPEN_DELIVERY = ["IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"] as string[];
 
 /** Visão geral por projeto: score, abertos por severidade, tendência, próximas execuções. */
 export async function securityOverview() {
@@ -31,14 +70,17 @@ export async function securityOverview() {
   });
   const findings = await prisma.securityFinding.findMany({
     where: { status: { in: OPEN_STATUSES } },
-    select: { id: true, repositoryId: true, severity: true, status: true, riskAcceptedUntil: true, isSimulated: true, title: true, recommendation: true, dueAt: true, targetHost: true, location: true },
+    select: { id: true, repositoryId: true, workspaceId: true, fingerprint: true, ruleId: true, severity: true, status: true, riskAcceptedUntil: true, isSimulated: true, title: true, recommendation: true, dueAt: true, targetHost: true, location: true, seenCount: true, workspace: { select: { status: true } } },
   });
   const now = new Date();
   return repos.map((r) => {
-    const mine = findings.filter((f) => f.repositoryId === r.id && isActive(f, now));
+    // Mesma regra do PDF de checagem do projeto: achados do projeto (fora de entrega), um por impressão digital.
+    const mine = projectFindings(findings, r.id, now);
     const open = countBySeverity(mine);
     const blocking = mine.filter((f) => isBlocking(f, now)).length;
-    const accepted = findings.filter((f) => f.repositoryId === r.id && effectiveStatus(f, now) === "RISK_ACCEPTED").length;
+    const accepted = mine.filter((f) => effectiveStatus(f, now) === "RISK_ACCEPTED").length;
+    // Entregas em andamento com crítico/alto: contam à parte (bloqueiam a entrega, não o score do projeto).
+    const deliveryBlocking = findings.filter((f) => f.repositoryId === r.id && f.workspaceId && f.workspace && OPEN_DELIVERY.includes(f.workspace.status) && isBlocking(f, now)).length;
     // Tendência: abertos (C+H+M+L) ao fim de cada execução, da mais antiga para a mais recente.
     const trend = [...r.securityScans]
       .reverse()
@@ -52,6 +94,7 @@ export async function securityOverview() {
       score: securityScore(open),
       open,
       blocking,
+      deliveryBlocking,
       accepted,
       simulated: mine.some((f) => f.isSimulated) || r.securityScans.some((s) => s.isSimulated),
       trend,
@@ -66,13 +109,42 @@ export async function securityOverview() {
         return t ? { ...t, auth: authorizationState(t, now) } : null;
       })(),
       /** as 3 recomendações mais urgentes (bloqueantes primeiro, depois severidade e prazo) */
-      urgent: mine
-        .filter((f) => effectiveStatus(f, now) !== "RISK_ACCEPTED")
-        .sort((a, b) => Number(isBlocking(b, now)) - Number(isBlocking(a, now)) || SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (a.dueAt?.getTime() ?? Infinity) - (b.dueAt?.getTime() ?? Infinity))
-        .slice(0, 3),
+      urgent: urgentRecommendations(mine, now),
       lastFinished: r.securityScans.find((s) => s.status !== "RUNNING") ?? null,
     };
   });
+}
+
+type PostureRow = { repositoryId: string | null; workspaceId: string | null; fingerprint: string; severity: Severity; status: FindingStatus; riskAcceptedUntil: Date | null };
+
+/** Achados ativos do projeto (fora de entrega), um por impressão digital: base do score, do painel e do PDF. */
+export function projectFindings<T extends PostureRow>(all: T[], repositoryId: string, now = new Date()): T[] {
+  const seen = new Set<string>();
+  return all.filter((f) => {
+    if (f.repositoryId !== repositoryId || f.workspaceId || !isActive(f, now) || seen.has(f.fingerprint)) return false;
+    seen.add(f.fingerprint);
+    return true;
+  });
+}
+
+/**
+ * As 3 recomendações mais urgentes, sem repetir: ocorrências da mesma regra com o
+ * mesmo título viram um item só com "N ocorrências".
+ */
+export function urgentRecommendations<T extends PostureRow & { id: string; title: string; ruleId: string; dueAt: Date | null; recommendation: string; location: string }>(mine: T[], now = new Date(), take = 3) {
+  const sorted = mine
+    .filter((f) => effectiveStatus(f, now) !== "RISK_ACCEPTED")
+    .sort((a, b) => Number(isBlocking(b, now)) - Number(isBlocking(a, now)) || SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (a.dueAt?.getTime() ?? Infinity) - (b.dueAt?.getTime() ?? Infinity));
+  const groups = new Map<string, T & { occurrences: number; locations: string[] }>();
+  for (const f of sorted) {
+    const k = `${f.ruleId}|${f.title.trim().toLowerCase()}`;
+    const g = groups.get(k);
+    if (g) {
+      g.occurrences++;
+      g.locations.push(f.location);
+    } else groups.set(k, { ...f, occurrences: 1, locations: [f.location] });
+  }
+  return [...groups.values()].slice(0, take);
 }
 
 export interface FindingFilters {
@@ -89,7 +161,9 @@ export async function listFindings(f: FindingFilters) {
   if (f.owner) where.assigneeAgentId = f.owner;
   const status = f.status ?? "ativos";
   if (status === "ativos") where.status = { in: OPEN_STATUSES };
-  else if (["OPEN", "IN_FIX", "AWAITING_RETEST", "FIXED", "FALSE_POSITIVE", "RISK_ACCEPTED"].includes(status)) where.status = status as FindingStatus;
+  else if (["OPEN", "IN_FIX", "AWAITING_RETEST", "FIXED", "FALSE_POSITIVE", "RISK_ACCEPTED", "DUPLICATE"].includes(status)) where.status = status as FindingStatus;
+  else if (status !== "todos") where.status = { in: OPEN_STATUSES };
+  else where.status = { not: "DUPLICATE" };
   const list = await prisma.securityFinding.findMany({
     where,
     include: { repository: { select: { id: true, name: true } }, assigneeAgent: { select: { id: true, name: true, avatarColor: true } }, mission: { select: { id: true, title: true } } },
@@ -119,6 +193,7 @@ export async function getFindingDetail(id: string) {
       mission: { select: { id: true, title: true } },
       workspace: { select: { id: true, status: true } },
       scan: { select: { id: true, kind: true, startedAt: true } },
+      suppression: { select: { decidedBy: true, source: true, validUntil: true, revokedAt: true, reason: true } },
     },
   });
 }

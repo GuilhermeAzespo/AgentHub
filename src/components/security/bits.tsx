@@ -19,6 +19,7 @@ export const STATUS_TONE: Record<FindingStatus, string> = {
   FIXED: "border-emerald-400/40 text-emerald-300",
   FALSE_POSITIVE: "border-slate-500/40 text-slate-400",
   RISK_ACCEPTED: "border-amber-400/40 text-amber-200",
+  DUPLICATE: "border-slate-600/40 text-slate-500",
 };
 
 export const SCAN_STATUS: Record<string, { label: string; tone: string }> = {

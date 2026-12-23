@@ -78,7 +78,8 @@ export function sampleReport(over: Partial<ReportData> = {}): ReportData {
     total: findings.length,
     findings,
     fixed: [{ title: "XSS corrigido", severity: "HIGH", note: "corrigido com reteste" }],
-    falsePositives: [{ title: "Chave de exemplo", justification: "Valor de documentação." }],
+    falsePositives: [{ title: "Chave de exemplo", justification: "Valor de documentação.", origin: "triagem da Bia, válida até 01/06/2027" }],
+    reconciliation: ["Cada falha aparece uma vez.", "2 registro(s) antigos duplicados foram mesclados ao achado original e não entram na contagem."],
     recommendations: [
       { when: "Hoje", text: "Arquivo .env acessível publicamente (SEC-001): conter e corrigir." },
       { when: "Em até 7 dias", text: "corrigir e retestar os 2 achado(s) alto(s) (SEC-002 e SEC-003)." },

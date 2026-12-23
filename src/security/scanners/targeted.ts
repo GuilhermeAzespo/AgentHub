@@ -7,7 +7,7 @@
 //   - respeita req/s, concorrência, janela de horário, duração máxima e o botão
 //     de parar; usa o User-Agent do AgentHub Security.
 // SOMENTE NO SERVIDOR.
-import { Limiter, pinnedRequest, probePort, resolveHost, StopError, type PinnedResponse } from "../net";
+import { isCertError, Limiter, pinnedRequest, probePort, resolveHost, StopError, type PinnedResponse } from "../net";
 import {
   addressPolicy,
   inScope,
@@ -137,7 +137,9 @@ export async function runTargetedDast(t: DastTarget, phases: PhaseKey[], hooks: 
   });
 
   let limiter: Limiter | null = null;
-  const request = async (path: string, headers?: Record<string, string>): Promise<PinnedResponse | null> => {
+  // Certificado inválido visto nesta execução: credencial nunca é enviada.
+  let certError: string | null = null;
+  const request = async (path: string, headers?: Record<string, string>, credential = false): Promise<PinnedResponse | null> => {
     const u = new URL(path, base.origin);
     const s = inScope(t, u);
     if (!s.ok) {
@@ -145,13 +147,34 @@ export async function runTargetedDast(t: DastTarget, phases: PhaseKey[], hooks: 
       return null;
     }
     if (!limiter || !out.pinnedIp) return null;
+    if (credential && certError) {
+      out.log.push(`GET ${u.pathname} não enviado: certificado inválido (${certError}); a credencial de teste nunca vai por conexão sem verificação.`);
+      return null;
+    }
     try {
-      const r = await limiter.run(() => pinnedRequest({ url: u, ip: out.pinnedIp!, headers, signal: hooks.signal }));
+      const r = await limiter.run(() => pinnedRequest({ url: u, ip: out.pinnedIp!, headers, signal: hooks.signal, tls: "verify" }));
       out.log.push(`GET ${u.pathname} → ${r.status} (${r.ms} ms, ${out.pinnedIp})`);
       return r;
     } catch (e) {
       if (e instanceof StopError) throw e;
       if ((e as Error).name === "AbortError") throw new StopError("execução interrompida pelo usuário");
+      if (u.protocol === "https:" && isCertError(e)) {
+        certError = (e as Error).message;
+        if (credential) {
+          out.log.push(`GET ${u.pathname} não enviado com credencial: certificado inválido (${certError}).`);
+          return null;
+        }
+        // Sem credencial: lê só os cabeçalhos para registrar o problema de TLS.
+        try {
+          const r = await limiter.run(() => pinnedRequest({ url: u, ip: out.pinnedIp!, headers, signal: hooks.signal, tls: "inspect" }));
+          out.log.push(`GET ${u.pathname} → ${r.status} (certificado inválido; só inspeção de cabeçalhos, sem credencial)`);
+          return r;
+        } catch (e2) {
+          if (e2 instanceof StopError) throw e2;
+          out.log.push(`GET ${u.pathname} sem resposta: ${(e2 as Error).message}`);
+          return null;
+        }
+      }
       out.log.push(`GET ${u.pathname} sem resposta: ${(e as Error).message}`);
       return null;
     }
@@ -287,8 +310,8 @@ export async function runTargetedDast(t: DastTarget, phases: PhaseKey[], hooks: 
           await hooks.phase(phase, "skipped", note);
           continue;
         }
-        const r = await request(base.pathname, { [m[1].toLowerCase()]: m[2].trim() });
-        if (!r) note = "sem resposta";
+        const r = await request(base.pathname, { [m[1].toLowerCase()]: m[2].trim() }, true);
+        if (!r) note = certError ? "não testado: certificado TLS inválido, a credencial não foi enviada" : "sem resposta";
         else if (r.status === 401 || r.status === 403) note = `a credencial de teste foi recusada (HTTP ${r.status})`;
         else {
           const cc = lc(r.headers, "cache-control");

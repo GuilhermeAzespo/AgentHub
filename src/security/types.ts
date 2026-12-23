@@ -2,7 +2,7 @@
 // Sem Prisma e sem módulos do Node aqui: usado no servidor, no motor, nas telas e nos testes.
 
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
-export type FindingStatus = "OPEN" | "IN_FIX" | "AWAITING_RETEST" | "FIXED" | "FALSE_POSITIVE" | "RISK_ACCEPTED";
+export type FindingStatus = "OPEN" | "IN_FIX" | "AWAITING_RETEST" | "FIXED" | "FALSE_POSITIVE" | "RISK_ACCEPTED" | "DUPLICATE";
 export type ScanKind = "GATE" | "MANUAL" | "DAILY" | "WEEKLY" | "MONTHLY" | "RELEASE";
 export type ScanStatus = "RUNNING" | "PASSED" | "BLOCKED" | "ERROR" | "STOPPED";
 
@@ -16,6 +16,7 @@ export const STATUS_LABEL: Record<FindingStatus, string> = {
   FIXED: "Corrigido",
   FALSE_POSITIVE: "Falso positivo",
   RISK_ACCEPTED: "Risco aceito",
+  DUPLICATE: "Duplicado (mesclado)",
 };
 /** Prazo padrão de correção (dias) por severidade, quando a Bia não define outro. */
 export const DEFAULT_DUE_DAYS: Record<Severity, number> = { CRITICAL: 1, HIGH: 3, MEDIUM: 14, LOW: 30, INFO: 90 };
@@ -23,6 +24,8 @@ export const DEFAULT_DUE_DAYS: Record<Severity, number> = { CRITICAL: 1, HIGH: 3
 export const MAX_SECURITY_ROUNDS = 3;
 /** Aceite de risco: prazo máximo (dias). */
 export const MAX_RISK_DAYS = 90;
+/** Validade padrão de uma supressão de falso positivo (revisada depois disso). */
+export const SUPPRESSION_DAYS = 180;
 
 export const isBlockingSeverity = (s: Severity) => s === "CRITICAL" || s === "HIGH";
 const ACTIVE: FindingStatus[] = ["OPEN", "IN_FIX", "AWAITING_RETEST"];
@@ -73,6 +76,12 @@ export interface RawFinding {
   target?: { id: string; host: string; ip: string | null; port: number | null; path: string | null };
   /** fase que encontrou (dns, tls_headers, surface, auth, ports, code...) */
   phase?: string;
+  /**
+   * Regra de contexto da Bia: a ocorrência é de definição de regra do próprio
+   * scanner, fixture de teste ou valor de exemplo (.env.example). Registrada como
+   * falso positivo com esta justificativa, nunca descartada em silêncio.
+   */
+  contextFalsePositive?: string;
 }
 
 export type ToolRunStatus = "ran" | "unavailable" | "error" | "skipped" | "simulated";

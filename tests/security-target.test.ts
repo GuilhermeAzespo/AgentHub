@@ -310,4 +310,32 @@ describe("DAST direcionado", () => {
     expect(seen.some((s) => s.status === "stopped")).toBe(true);
     expect(r.completed).not.toContain("surface");
   });
+
+  it("TLS: certificado inválido → só inspeção sem credencial; a credencial de teste nunca é enviada", async () => {
+    vi.mocked(net.resolveHost).mockResolvedValueOnce({ ips: ["8.8.8.8"], error: null } as never);
+    vi.mocked(net.pinnedRequest).mockReset();
+    const certErr = Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+    vi.mocked(net.pinnedRequest).mockImplementation(async (p) => {
+      if ((p.tls ?? "verify") === "verify") throw certErr;
+      return resp({ tls: { protocol: "TLSv1.3", authorized: false, authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT", validTo: null, daysLeft: 30, issuer: "x", subject: "x" } });
+    });
+    const { h } = hooks();
+    const r = await runTargetedDast(target({ credentialRef: "AUTH_TESTE" }), ["dns", "tls_headers", "auth"], h, { simulate: false, env: { AUTH_TESTE: "Authorization: Bearer valor-de-teste" } });
+    const calls = vi.mocked(net.pinnedRequest).mock.calls.map((c) => c[0]);
+    // Toda chamada sem verificação vai sem nenhum cabeçalho de credencial.
+    for (const c of calls.filter((x) => x.tls === "inspect")) expect(Object.keys(c.headers ?? {}).map((k) => k.toLowerCase())).not.toContain("authorization");
+    // A credencial não foi nem tentada depois do erro de certificado.
+    expect(calls.some((c) => Object.keys(c.headers ?? {}).some((k) => k.toLowerCase() === "authorization"))).toBe(false);
+    expect(r.log.join("\n")).toMatch(/credencial/);
+    expect(r.log.join("\n")).not.toMatch(/valor-de-teste/);
+  });
+
+  it("TLS: tlsOptions verifica por padrão e recusa credencial na inspeção", () => {
+    expect(net.tlsOptions("app.empresa.com.br").rejectUnauthorized).toBe(true);
+    expect(net.tlsOptions("app.empresa.com.br", "verify", { authorization: "x" }).rejectUnauthorized).toBe(true);
+    expect(net.tlsOptions("app.empresa.com.br", "inspect", { "user-agent": "AgentHub" }).rejectUnauthorized).toBe(false);
+    expect(() => net.tlsOptions("app.empresa.com.br", "inspect", { Authorization: "Bearer x" })).toThrow(net.InsecureCredentialError);
+    expect(() => net.tlsOptions("app.empresa.com.br", "inspect", { cookie: "sid=1" })).toThrow(/nunca/);
+    expect(net.tlsOptions("8.8.8.8").servername).toBeUndefined();
+  });
 });

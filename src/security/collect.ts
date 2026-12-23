@@ -7,6 +7,7 @@ import { buildSbom, readDependencies, scanConfig, scanDependencies, scanSast, sc
 import { osvLookup } from "./scanners/dast";
 import { runExternalTools } from "./scanners/external";
 import { simulatedTools } from "./simulated";
+import { applyContext } from "./context";
 import type { RawFinding, ScanKind, ScanOutcome, ToolRun } from "./types";
 
 function timed<T>(fn: () => T): [T, number] {
@@ -112,6 +113,9 @@ export async function collectFindings(p: {
     if (p.files.length === 0) log.push("Nenhum arquivo de texto para analisar.");
   }
 
+  // Regras de contexto: definição de regra, fixture de teste, valor de exemplo.
+  const ctx = applyContext(findings, p.files);
+  if (ctx) log.push(`Bia (regras de contexto): ${ctx} ocorrência(s) registradas como falso positivo justificado (definição de regra, teste/fixture ou valor de exemplo).`);
   for (const f of findings) f.phase = f.phase ?? "code";
   const scope = code ? `${p.files.length} arquivo(s) de código` : "";
   return { tools, findings, log, scope, sbom: sbomOut };

@@ -97,6 +97,23 @@ export default async function FindingPage({ params }: { params: Promise<{ id: st
               </>
             )}
             {f.triageNote && <p className="mt-3 text-xs text-slate-400">Triagem: {f.triageNote}</p>}
+            <p className="mt-3 text-xs text-slate-500">
+              Visto {f.seenCount} {f.seenCount === 1 ? "vez" : "vezes"}
+              {f.lastSeenAt ? ` · última vez em ${f.lastSeenAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })}` : ""}
+              {f.status === "DUPLICATE" && f.duplicateOfId ? " · duplicado, mesclado em outro achado" : ""}
+            </p>
+            {f.status === "DUPLICATE" && f.duplicateOfId && (
+              <Link className="mt-1 inline-block text-xs text-cyan-300 hover:underline" href={`/seguranca/achados/${f.duplicateOfId}`}>
+                Abrir o achado original →
+              </Link>
+            )}
+            {f.suppression && (
+              <p className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.02] p-2 text-xs text-slate-400">
+                Falso positivo registrado por <span className="text-slate-200">{f.suppression.decidedBy}</span> ({f.suppression.source === "usuario" ? "decisão manual" : f.suppression.source === "bia" ? "triagem da Bia" : "regra de contexto"}), válido até{" "}
+                {f.suppression.validUntil.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}
+                {f.suppression.revokedAt ? " — revogado" : ""}. Motivo: {f.suppression.reason}. Vale para as próximas checagens deste projeto; reabrir o achado revoga.
+              </p>
+            )}
           </Card>
           <Card>
             <SectionTitle>Histórico</SectionTitle>

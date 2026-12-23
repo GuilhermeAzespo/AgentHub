@@ -50,6 +50,37 @@ export interface PinnedResponse {
 export class StopError extends Error {}
 
 /**
+ * Modo TLS de uma requisição do teste dinâmico:
+ *  - "verify" (padrão): certificado validado contra o host do alvo. Qualquer
+ *    requisição com credencial SÓ sai assim.
+ *  - "inspect": aceita certificado inválido apenas para LER cabeçalhos e
+ *    registrar o problema (achado tls-invalid). Nunca leva credencial.
+ */
+export type TlsMode = "verify" | "inspect";
+
+/** Cabeçalhos que nunca podem ir numa conexão sem verificação de certificado. */
+const SAFE_INSPECT_HEADERS = new Set(["accept", "origin", "user-agent", "host"]);
+
+export class InsecureCredentialError extends Error {
+  constructor() {
+    super("Recusado: credenciais nunca são enviadas por uma conexão TLS sem verificação de certificado.");
+    this.name = "InsecureCredentialError";
+  }
+}
+
+/** Opções TLS (puro, testável): verificação ligada salvo no modo de inspeção sem credencial. */
+export function tlsOptions(hostname: string, mode: TlsMode = "verify", headers: Record<string, string> = {}) {
+  if (mode === "inspect" && Object.keys(headers).some((h) => !SAFE_INSPECT_HEADERS.has(h.toLowerCase()))) throw new InsecureCredentialError();
+  return { servername: net.isIP(hostname) ? undefined : hostname, rejectUnauthorized: mode !== "inspect" };
+}
+
+/** Erro de certificado (para cair na inspeção sem credencial e registrar o achado). */
+export function isCertError(e: unknown): boolean {
+  const code = String((e as { code?: string })?.code ?? "");
+  return /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME|UNABLE_TO_GET_ISSUER|DEPTH_ZERO/i.test(code) || /certificate|self[- ]signed/i.test(String((e as Error)?.message ?? ""));
+}
+
+/**
  * Uma requisição para `url`, conectando no `ip` informado (já validado pela política).
  * Host e SNI continuam sendo o host do alvo. Nunca segue redirecionamentos.
  */
@@ -61,6 +92,8 @@ export function pinnedRequest(p: {
   timeoutMs?: number;
   maxBytes?: number;
   signal?: AbortSignal;
+  /** padrão: "verify" */
+  tls?: TlsMode;
 }): Promise<PinnedResponse> {
   const started = Date.now();
   const isHttps = p.url.protocol === "https:";
@@ -79,7 +112,12 @@ export function pinnedRequest(p: {
       signal: p.signal,
     };
     if (isHttps) {
-      Object.assign(opts, { servername: net.isIP(hostname) ? undefined : hostname, rejectUnauthorized: false });
+      try {
+        Object.assign(opts, tlsOptions(hostname, p.tls ?? "verify", p.headers ?? {}));
+      } catch (e) {
+        reject(e);
+        return;
+      }
     }
     const req = (isHttps ? https : http).request(opts, (res) => {
       let tlsInfo: TlsInfo | null = null;

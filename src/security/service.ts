@@ -33,6 +33,7 @@ import {
   isBlockingSeverity,
   maskEvidence,
   MAX_RISK_DAYS,
+  SUPPRESSION_DAYS,
   MAX_SECURITY_ROUNDS,
   SEVERITY_LABEL,
   SEVERITY_RANK,
@@ -253,14 +254,26 @@ export class PrismaSecurity implements SecurityPort {
   /** Cria ou atualiza achados pela impressão digital. Devolve as impressões vistas nesta varredura. */
   private async upsertFindings(scan: SecurityScan, raws: RawFinding[]): Promise<Set<string>> {
     const scope = scopeOf(scan);
-    const existing = await this.db.securityFinding.findMany({ where: scope, orderBy: { createdAt: "asc" } });
+    const existing = await this.db.securityFinding.findMany({ where: { ...scope, status: { not: "DUPLICATE" } }, orderBy: { createdAt: "asc" } });
     const byFp = new Map(existing.map((f) => [f.fingerprint, f]));
+    const now = new Date();
+    // Supressões (falso positivo justificado) do projeto, por impressão digital.
+    const sups = scan.repositoryId ? await this.db.securitySuppression.findMany({ where: { repositoryId: scan.repositoryId } }) : [];
+    const supByFp = new Map(sups.map((s) => [s.fingerprint, s]));
+    const activeSup = (fp: string) => {
+      const s = supByFp.get(fp);
+      return s && !s.revokedAt && s.validUntil > now ? s : null;
+    };
     const seen = new Set<string>();
     for (const raw of raws) {
       const fp = findingFingerprint(raw);
       if (seen.has(fp)) continue;
       seen.add(fp);
       const ex = byFp.get(fp);
+      const sup = activeSup(fp);
+      const fpNote = sup
+        ? `Suprimido como falso positivo por ${sup.decidedBy} até ${sup.validUntil.toISOString().slice(0, 10)}: ${sup.reason}`
+        : raw.contextFalsePositive ?? null;
       if (!ex) {
         const created = await this.db.securityFinding.create({
           data: {
@@ -289,18 +302,29 @@ export class PrismaSecurity implements SecurityPort {
             targetPort: raw.target?.port ?? null,
             targetPath: raw.target?.path ?? null,
             phase: raw.phase ?? null,
-            history: [{ at: new Date().toISOString(), by: raw.tool, to: "OPEN", note: `Encontrado (${scan.kind === "GATE" ? `portão, rodada ${scan.round}` : scan.trigger}).` }] as unknown as Prisma.InputJsonValue,
+            lastSeenAt: now,
+            ...(fpNote ? { status: "FALSE_POSITIVE" as const, triaged: true, triageNote: fpNote.slice(0, 2000), suppressionId: sup?.id ?? null } : {}),
+            history: [
+              { at: now.toISOString(), by: raw.tool, to: "OPEN", note: `Encontrado (${scan.kind === "GATE" ? `portão, rodada ${scan.round}` : scan.trigger}).` },
+              ...(fpNote ? [{ at: now.toISOString(), by: sup ? sup.decidedBy : "Bia", from: "OPEN", to: "FALSE_POSITIVE", note: fpNote }] : []),
+            ] as unknown as Prisma.InputJsonValue,
           },
         });
         byFp.set(fp, created);
         continue;
       }
       const st = effectiveStatus(ex);
-      const data: Prisma.SecurityFindingUpdateInput = { lastSeenScanId: scan.id };
+      const data: Prisma.SecurityFindingUpdateInput = { lastSeenScanId: scan.id, lastSeenAt: now, seenCount: { increment: 1 } };
       if (raw.target) Object.assign(data, { targetId: raw.target.id, targetHost: raw.target.host, targetIp: raw.target.ip, targetPort: raw.target.port, targetPath: raw.target.path });
       if (raw.phase && !ex.phase) data.phase = raw.phase;
-      if (st === "FIXED") {
-        Object.assign(data, { status: "OPEN", triaged: false, fixedAt: null, history: addHist(ex, raw.tool, "Reapareceu depois de corrigido.", "OPEN") });
+      if (fpNote && st !== "FALSE_POSITIVE" && st !== "FIXED" && st !== "RISK_ACCEPTED") {
+        // Supressão criada depois (em outra entrega/execução) ou regra de contexto: vale aqui também.
+        Object.assign(data, { status: "FALSE_POSITIVE", triaged: true, triageNote: fpNote.slice(0, 2000), suppressionId: sup?.id ?? null, history: addHist(ex, sup ? sup.decidedBy : "Bia", fpNote, "FALSE_POSITIVE") });
+      } else if (st === "FALSE_POSITIVE" && ex.suppressionId && !sup) {
+        // A supressão venceu ou foi revogada e a falha continua aparecendo: volta a contar.
+        Object.assign(data, { status: "OPEN", triaged: false, suppressionId: null, retestCount: ex.retestCount + 1, history: addHist(ex, "AgentHub", "Supressão vencida ou revogada: a ocorrência voltou a contar.", "OPEN") });
+      } else if (st === "FIXED") {
+        Object.assign(data, { status: "OPEN", triaged: false, fixedAt: null, retestCount: ex.retestCount + 1, history: addHist(ex, raw.tool, "Reapareceu depois de corrigido.", "OPEN") });
       } else if (st === "AWAITING_RETEST") {
         Object.assign(data, { status: "OPEN", retestCount: ex.retestCount + 1, history: addHist(ex, raw.tool, "Reteste: a ferramenta ainda encontra a falha.", "OPEN") });
       } else if (st === "OPEN" && ex.status === "RISK_ACCEPTED") {
@@ -423,9 +447,10 @@ export class PrismaSecurity implements SecurityPort {
       if (!f) continue;
       if (d.verdict === "false_positive") {
         fp++;
+        const sup = await this.suppress(f, { by: "Bia", reason: d.justification, source: "bia" });
         await this.db.securityFinding.update({
           where: { id: f.id },
-          data: { status: "FALSE_POSITIVE", triaged: true, triageNote: d.justification.slice(0, 2000), history: addHist(f, "Bia", `Falso positivo: ${d.justification}`, "FALSE_POSITIVE") },
+          data: { status: "FALSE_POSITIVE", triaged: true, triageNote: d.justification.slice(0, 2000), suppressionId: sup?.id ?? null, history: addHist(f, "Bia", `Falso positivo: ${d.justification}`, "FALSE_POSITIVE") },
         });
         continue;
       }
@@ -473,7 +498,8 @@ export class PrismaSecurity implements SecurityPort {
     // Alertas: crítico/alto confirmado (ou sem triagem) aberto, uma vez por achado+severidade+status.
     for (const f of all.filter((x) => isBlocking(x))) {
       await this.alert({
-        dedupeKey: `finding:${f.id}:${f.severity}:${effectiveStatus(f)}`,
+        // Um aviso por falha (projeto + impressão digital), não por execução: reaparecer só soma "visto de novo".
+        dedupeKey: `finding:${f.repositoryId}:${f.fingerprint}:${f.severity}:${f.retestCount}`,
         kind: "NEW_FINDING",
         severity: f.severity,
         title: `${SEVERITY_LABEL[f.severity]}: ${f.title}`,
@@ -685,10 +711,17 @@ export class PrismaSecurity implements SecurityPort {
   async markFalsePositive(findingId: string, p: { by: string; justification: string }) {
     const f = await this.db.securityFinding.findUniqueOrThrow({ where: { id: findingId } });
     if (p.justification.trim().length < 10) throw new Error("Explique por que é falso positivo (mínimo 10 caracteres).");
+    const sup = await this.suppress(f, { by: p.by, reason: p.justification.trim(), source: "usuario" });
     const updated = await this.db.securityFinding.update({
       where: { id: f.id },
-      data: { status: "FALSE_POSITIVE", triaged: true, triageNote: p.justification.trim().slice(0, 2000), history: addHist(f, p.by, `Falso positivo: ${p.justification.trim()}`, "FALSE_POSITIVE") },
+      data: { status: "FALSE_POSITIVE", triaged: true, triageNote: p.justification.trim().slice(0, 2000), suppressionId: sup?.id ?? null, history: addHist(f, p.by, `Falso positivo: ${p.justification.trim()}`, "FALSE_POSITIVE") },
     });
+    // A mesma falha em outras entregas do projeto segue a decisão (mesma impressão digital).
+    const twins = await this.db.securityFinding.findMany({ where: { repositoryId: f.repositoryId, fingerprint: f.fingerprint, id: { not: f.id }, status: { in: ["OPEN", "IN_FIX", "AWAITING_RETEST"] } } });
+    for (const t of twins) {
+      await this.db.securityFinding.update({ where: { id: t.id }, data: { status: "FALSE_POSITIVE", triaged: true, triageNote: p.justification.trim().slice(0, 2000), suppressionId: sup?.id ?? null, history: addHist(t, p.by, `Falso positivo (mesma ocorrência): ${p.justification.trim()}`, "FALSE_POSITIVE") } });
+      await this.ackAlertsOf(t.id, p.by);
+    }
     await this.db.event.create({ data: { missionId: f.missionId, type: "SECURITY_FALSE_POSITIVE", summary: `${p.by} marcou "${f.title}" como falso positivo.` } });
     await this.ackAlertsOf(f.id, p.by);
     return updated;
@@ -696,9 +729,29 @@ export class PrismaSecurity implements SecurityPort {
 
   async reopen(findingId: string, by: string) {
     const f = await this.db.securityFinding.findUniqueOrThrow({ where: { id: findingId } });
-    return this.db.securityFinding.update({
+    const r = await this.db.securityFinding.update({
       where: { id: f.id },
-      data: { status: "OPEN", riskAcceptedUntil: null, fixedAt: null, history: addHist(f, by, "Reaberto manualmente.", "OPEN") },
+      data: { status: "OPEN", riskAcceptedUntil: null, fixedAt: null, suppressionId: null, history: addHist(f, by, "Reaberto manualmente.", "OPEN") },
+    });
+    if (f.suppressionId) {
+      await this.db.securitySuppression.updateMany({ where: { id: f.suppressionId, revokedAt: null }, data: { revokedAt: new Date(), revokedBy: by } });
+    }
+    return r;
+  }
+
+  /**
+   * Registra (ou renova) a supressão de falso positivo por impressão digital:
+   * motivo, responsável e validade. Vale para as próximas execuções do projeto
+   * até vencer ou ser revogada (reabrir o achado revoga).
+   */
+  async suppress(f: Pick<SecurityFinding, "repositoryId" | "fingerprint" | "title">, p: { by: string; reason: string; source: "usuario" | "bia" | "contexto"; days?: number }) {
+    if (!f.repositoryId) return null;
+    const validUntil = new Date(Date.now() + (p.days ?? SUPPRESSION_DAYS) * 86_400_000);
+    const data = { title: f.title.slice(0, 300), reason: p.reason.slice(0, 2000), decidedBy: p.by.slice(0, 120), source: p.source, validUntil, revokedAt: null, revokedBy: null };
+    return this.db.securitySuppression.upsert({
+      where: { repositoryId_fingerprint: { repositoryId: f.repositoryId, fingerprint: f.fingerprint } },
+      create: { repositoryId: f.repositoryId, fingerprint: f.fingerprint, ...data },
+      update: data,
     });
   }
 
@@ -729,8 +782,8 @@ export class PrismaSecurity implements SecurityPort {
   async alert(a: { dedupeKey: string; kind: string; severity: Severity | null; title: string; body: string; repositoryId?: string | null; findingId?: string | null; scanId?: string | null; missionId?: string | null }) {
     await this.db.securityAlert.upsert({
       where: { dedupeKey: a.dedupeKey },
-      create: { ...a, severity: a.severity ?? undefined },
-      update: {},
+      create: { ...a, severity: a.severity ?? undefined, lastSeenAt: new Date() },
+      update: { seenCount: { increment: 1 }, lastSeenAt: new Date() },
     });
   }
 
@@ -739,7 +792,10 @@ export class PrismaSecurity implements SecurityPort {
   }
 
   async ackAlert(id: string | "all", by: string) {
-    await this.db.securityAlert.updateMany({ where: { ...(id === "all" ? {} : { id }), acknowledgedAt: null }, data: { acknowledgedAt: new Date(), acknowledgedBy: by } });
+    // Avisos agrupados chegam como "id1,id2,...". Marcar como visto não muda achado nenhum:
+    // crítico/alto aberto continua na lista de pendências da tela de Aprovações.
+    const ids = id === "all" ? null : id.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 200);
+    await this.db.securityAlert.updateMany({ where: { ...(ids ? { id: { in: ids } } : {}), acknowledgedAt: null }, data: { acknowledgedAt: new Date(), acknowledgedBy: by } });
   }
 
   // ==================================================================

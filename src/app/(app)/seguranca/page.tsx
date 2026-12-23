@@ -141,6 +141,11 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                     : o.currentTarget && !o.currentTarget.auth.valid
                       ? "Nada bloqueia a entrega, mas o teste dinâmico está parado: falta autorização válida do alvo."
                       : "Nada bloqueia agora."}
+                  {o.deliveryBlocking > 0 && (
+                    <span className="mt-1 block text-rose-200">
+                      Entregas em andamento: {o.deliveryBlocking} crítico(s)/alto(s) segurando o merge (contados à parte do score do projeto).
+                    </span>
+                  )}
                 </dd>
               </dl>
 
@@ -167,6 +172,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                         <span className="min-w-0">
                           <Link href={`/seguranca/achados/${f.id}`} className="block text-slate-100 hover:underline">
                             {f.title}
+                            {f.occurrences > 1 && <span className="ml-1 text-slate-400">({f.occurrences} ocorrências)</span>}
                           </Link>
                           <span className="block text-slate-400">{f.recommendation || "Ver a recomendação no achado."}</span>
                           <span className="block text-slate-500">
