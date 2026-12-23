@@ -342,7 +342,9 @@ describe("todos os gratuitos fora: Gemini e OpenRouter sem cota, Groq indisponí
         body: {
           error: { message: "Rate limit exceeded: free-models-per-day" },
         },
-        headers: { "x-ratelimit-reset": String(NOW + 9 * 3_600_000) },
+        // epoch absoluto: o adaptador mede contra o relógio real, então o reset
+        // é "real + 9 h" (com NOW fixo o teste quebrava conforme a hora do dia)
+        headers: { "x-ratelimit-reset": String(Date.now() + 9 * 3_600_000) },
       },
       groq: { throw: dnsFail },
     });

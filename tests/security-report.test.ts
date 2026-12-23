@@ -126,6 +126,22 @@ describe("relatório PDF", () => {
     if (process.env.REPORT_OUT) writeFileSync(process.env.REPORT_OUT.replace(/\.pdf$/, "-real.pdf"), bytes);
   });
 
+  it("gera o PDF mesmo com quebras de linha em qualquer texto (evidência, nome, título…)", async () => {
+    // Bug real: "WinAnsi cannot encode \n (0x000a)" quando um texto de uma linha
+    // só (rótulo, selo, rodapé, largura da caixa de evidência) trazia quebra de linha.
+    const poison = (v: unknown): unknown => {
+      if (typeof v === "string") return `${v}\nlinha 2\r\nlinha 3\r\tfim\n`;
+      if (Array.isArray(v)) return v.map(poison);
+      if (v && typeof v === "object" && !(v instanceof Date)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ["severity", "status", "aiStatus", "kind", "at", "expiresAt", "startedAt"].includes(k) ? x : poison(x)]));
+      return v;
+    };
+    const base = sampleReport({ aiStatus: "pending", aiNotice: "Análise pendente." });
+    const data = poison(base) as ReportData;
+    const bytes = await renderSecurityPdf(data);
+    const doc = await PDFDocument.load(bytes);
+    expect(doc.getPageCount()).toBeGreaterThanOrEqual(7);
+  });
+
   it("troca caracteres que a fonte padrão não desenha", () => {
     expect(san("a → b ✅ ⛔ ≤ c")).toBe("a -> b   <= c");
     expect(san("Ação, ç, ã, é — “ok” • …")).toBe("Ação, ç, ã, é — “ok” • …");

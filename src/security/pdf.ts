@@ -77,7 +77,7 @@ const MAP: Record<string, string> = { "→": "->", "←": "<-", "≤": "<=", "�
 /** Só caracteres que a fonte padrão (WinAnsi) desenha; o resto é trocado ou removido. */
 export function san(s: string): string {
   let out = "";
-  for (const ch of s.normalize("NFC")) {
+  for (const ch of String(s ?? "").replace(/\r\n?/g, "\n").normalize("NFC")) {
     const c = ch.codePointAt(0)!;
     if (ch === "\n") out += ch;
     else if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) || WIN_EXTRA.has(ch)) out += ch;
@@ -86,6 +86,11 @@ export function san(s: string): string {
     else out += "?";
   }
   return out;
+}
+
+/** Igual a san(), para texto de uma linha só: a quebra vira espaço (a fonte não desenha "\n"). */
+export function san1(s: string): string {
+  return san(s).replace(/\n+/g, " ");
 }
 
 interface Fonts {
@@ -178,14 +183,14 @@ class Writer {
   }
 
   spacedWidth(s: string, font: PDFFont, size: number, spacing: number) {
-    const t = san(s);
+    const t = san1(s);
     return font.widthOfTextAtSize(t, size) + spacing * (t.length - 1);
   }
 
   /** Texto com espaçamento entre letras (rótulos em caixa alta do design). */
   spaced(s: string, x: number, top: number, font: PDFFont, size: number, color: RGB, spacing = 0.9) {
     let cx = x;
-    for (const ch of san(s)) {
+    for (const ch of san1(s)) {
       this.page.drawText(ch, { x: cx, y: this.Y(top), size, font, color });
       cx += font.widthOfTextAtSize(ch, size) + spacing;
     }
@@ -196,7 +201,7 @@ class Writer {
     const size = o.size ?? 10;
     const font = o.font ?? this.f.reg;
     const lh = o.lh ?? size * 1.42;
-    const lines = o.width ? wrap(s, font, size, o.width) : [san(s)];
+    const lines = o.width ? wrap(s, font, size, o.width) : [san1(s)];
     const pg = o.page ?? this.page;
     lines.forEach((l, i) => pg.drawText(l, { x, y: this.Y(top + size + i * lh), size, font, color: o.color ?? C.body }));
     return lines.length * lh;
@@ -285,7 +290,7 @@ class Writer {
   }
 
   badge(label: string, xRight: number, top: number, color: RGB, size = 8.5) {
-    const t = san(label);
+    const t = san1(label);
     const w = this.f.bold.widthOfTextAtSize(t, size) + 18;
     this.roundRect(xRight - w, top, w, size + 10, (size + 10) / 2, { fill: color });
     this.page.drawText(t, { x: xRight - w + 9, y: this.Y(top + size + 3.4), size, font: this.f.bold, color: C.white });
@@ -662,7 +667,7 @@ function detailCard(w: Writer, f: ReportFinding) {
     w.text(r[0], M + pad, y, { size: 9.5, font: w.f.bold, color: C.label });
     if (r[2]) {
       const eh = w.measure(r[1], valW - 12, 8.3, w.f.mono, 11.5) + 6;
-      w.roundRect(M + pad + labelW, y - 1, Math.min(valW, w.f.mono.widthOfTextAtSize(san(r[1]), 8.3) + 14), eh, 5, { fill: C.codeBg });
+      w.roundRect(M + pad + labelW, y - 1, Math.min(valW, Math.max(0, ...san(r[1]).split("\n").map((l) => w.f.mono.widthOfTextAtSize(l, 8.3))) + 14), eh, 5, { fill: C.codeBg });
       w.text(r[1], M + pad + labelW + 6, y + 2, { size: 8.3, font: w.f.mono, color: C.codeText, width: valW - 12, lh: 11.5 });
     } else {
       w.text(r[1], M + pad + labelW, y, { size: 9.5, color: C.body, width: valW, lh: 13.5 });
@@ -676,7 +681,7 @@ function compactEntry(w: Writer, f: ReportFinding) {
   const pad = 18;
   const width = CW - pad * 2;
   const head = `${f.code} · ${f.title}`;
-  const badgeW = w.f.bold.widthOfTextAtSize(san(SEVERITY_LABEL[f.severity]), 8.5) + 18;
+  const badgeW = w.f.bold.widthOfTextAtSize(san1(SEVERITY_LABEL[f.severity]), 8.5) + 18;
   const headLines = wrap(head, w.f.bold, 10.5, width - badgeW - 8);
   const where = `Onde: ${f.where}`;
   const desc = f.description || f.title;
@@ -853,7 +858,7 @@ function footers(w: Writer) {
     const dark = pg.cover;
     const top = H - 40;
     p.drawLine({ start: { x: M, y: H - top }, end: { x: W - M, y: H - top }, thickness: 0.6, color: dark ? C.coverLine : C.line });
-    const txt = san(left.length > 110 ? `${left.slice(0, 109)}…` : left);
+    const txt = san1(left.length > 110 ? `${left.slice(0, 109)}…` : left);
     p.drawText(txt, { x: M, y: H - top - 14, size: 7.8, font: d.simulated ? w.f.bold : w.f.reg, color: dark ? (d.simulated ? C.coverGold : C.coverMuted) : d.simulated ? C.amber : C.muted });
     const num = `${i + 1} / ${n}`;
     p.drawText(num, { x: W - M - w.f.reg.widthOfTextAtSize(num, 7.8), y: H - top - 14, size: 7.8, font: w.f.reg, color: dark ? C.coverMuted : C.muted });
