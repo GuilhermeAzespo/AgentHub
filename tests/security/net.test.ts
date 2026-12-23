@@ -1,60 +1,71 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
 import { createHttpsAgent } from '../../src/security/net';
 
-// Cria um certificado auto‑assinado temporário para o teste.
-// O certificado é gerado previamente e armazenado em `tests/fixtures/self-signed-ca.pem`.
-// Para simplificar, o conteúdo é escrito dinamicamente aqui.
-const fixtureDir = path.join(__dirname, 'fixtures');
-const caFilePath = path.join(fixtureDir, 'self-signed-ca.pem');
-
-beforeAll(() => {
-  // Garante que o diretório de fixtures exista.
-  if (!fs.existsSync(fixtureDir)) {
-    fs.mkdirSync(fixtureDir);
-  }
-  // Certificado auto‑assinado mínimo (não válido para produção, apenas para teste).
-  const dummyCa = `
------BEGIN CERTIFICATE-----
-MIIDdzCCAl+gAwIBAgIJAO6V6tZcZc6bMA0GCSqGSIb3DQEBCwUAME0xCzAJBgNV
-BAYTAlVTMQswCQYDVQQIDAJDQTESMBAGA1UEBwwJQmVya2VsZXkxFjAUBgNVBAoM
-DVNhbXBsZSBDb21wYW55MB4XDTIxMDkwMTAwMDAwMFoXDTMxMDgyOTAwMDAwMFow
-TTELMAkGA1UEBhMCVVMxCzAJBgNVBAgMAkNBMRIwEAYDVQQHDAlCZXJrZWxleTEW
-MBQGA1UECgwNU2FtcGxlIENvbXBhbnkwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAw
-ggEKAoIBAQDG8ZcK6VbZc5VhG6XK5KcZcZc6bV6xK9vZc+K1c9c9c9c9c9c9c9c9
-c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c
------END CERTIFICATE-----
-`;
-  fs.writeFileSync(caFilePath, dummyCa.trim());
-});
-
-afterAll(() => {
-  // Limpa o fixture.
-  if (fs.existsSync(caFilePath)) {
-    fs.unlinkSync(caFilePath);
-  }
-  if (fs.existsSync(fixtureDir)) {
-    fs.rmdirSync(fixtureDir);
-  }
-});
-
 describe('createHttpsAgent', () => {
-  it('deve usar agente padrão com verificação TLS habilitada quando nenhuma CA é configurada', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...originalEnv };
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('deve habilitar a verificação de certificado por padrão', () => {
+    const agent = createHttpsAgent();
+    // @ts-ignore acesso interno para teste
+    expect(agent.options.rejectUnauthorized).toBe(true);
+  });
+
+  it('deve usar a CA padrão quando TLS_CA_CERT_PATH não está definido', () => {
     delete process.env.TLS_CA_CERT_PATH;
     const agent = createHttpsAgent();
-    // O agente padrão do Node tem `rejectUnauthorized` como true (implícito).
-    // Não há propriedade exposta diretamente, mas podemos verificar que a opção `ca` não está definida.
-    // @ts-ignore – acesso interno para teste.
-    expect(agent.options?.ca).toBeUndefined();
+    // @ts-ignore acesso interno para teste
+    expect(agent.options.ca).toBeUndefined();
   });
 
   it('deve carregar a CA personalizada quando TLS_CA_CERT_PATH está definido', () => {
-    process.env.TLS_CA_CERT_PATH = caFilePath;
+    const fakeCaPath = '/tmp/fake-ca.pem';
+    const fakeCaContent = Buffer.from('FAKE_CA_CONTENT');
+
+    process.env.TLS_CA_CERT_PATH = fakeCaPath;
+
+    vi.spyOn(fs, 'readFileSync').mockImplementation((p: any) => {
+      // Garantir que o caminho resolvido seja o esperado
+      expect(p).toBe(path.resolve(process.cwd(), fakeCaPath));
+      return fakeCaContent;
+    });
+
     const agent = createHttpsAgent();
-    // @ts-ignore – acesso interno para teste.
-    expect(agent.options?.ca?.toString().includes('BEGIN CERTIFICATE')).toBeTruthy();
-    delete process.env.TLS_CA_CERT_PATH;
+
+    // @ts-ignore acesso interno para teste
+    expect(agent.options.ca).toBe(fakeCaContent);
+    // @ts-ignore acesso interno para teste
+    expect(agent.options.rejectUnauthorized).toBe(true);
+  });
+
+  it('deve registrar erro e continuar quando a CA personalizada não pode ser lida', () => {
+    const fakeCaPath = '/tmp/inexistente-ca.pem';
+    process.env.TLS_CA_CERT_PATH = fakeCaPath;
+
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('File not found');
+    });
+
+    const agent = createHttpsAgent();
+
+    // @ts-ignore acesso interno para teste
+    expect(agent.options.ca).toBeUndefined();
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      `Failed to load custom TLS CA from ${fakeCaPath}:`,
+      expect.any(Error)
+    );
   });
 });

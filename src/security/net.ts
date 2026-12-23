@@ -3,51 +3,57 @@ import fs from 'fs';
 import path from 'path';
 
 /**
- * Cria um agente HTTPS configurado para validar certificados TLS.
+ * Cria um agente HTTPS com verificação de certificado habilitada.
  *
- * Por padrão, a verificação de certificado está habilitada (comportamento padrão do Node).
- * Caso a variável de ambiente `TLS_CA_CERT_PATH` seja definida, o certificado da CA
- * será carregado a partir do caminho informado e usado para validar a cadeia de confiança.
+ * Por padrão, o Node.js já verifica certificados TLS. Esta função garante que
+ * `rejectUnauthorized` esteja sempre `true` e permite a injeção de um certificado
+ * de autoridade (CA) customizado via variável de ambiente `TLS_CA_CERT_PATH`.
  *
- * Essa abordagem evita a prática insegura de desabilitar a verificação (`rejectUnauthorized: false`)
- * e permite que a aplicação utilize uma CA personalizada quando necessário (por exemplo,
- * ambientes de teste com certificados auto‑assinados).
+ * @param caPath Opcional. Caminho absoluto para o arquivo PEM da CA. Se não
+ *               informado, será lido a partir da variável de ambiente
+ *               `TLS_CA_CERT_PATH`. Caso a variável não esteja definida, o
+ *               agente usará as CAs padrão do sistema.
+ * @returns Instância de `https.Agent` configurada.
  */
-export function createHttpsAgent(): https.Agent {
-  // Se o caminho da CA for informado, tenta carregá‑la.
-  const caPath = process.env.TLS_CA_CERT_PATH;
+export function createHttpsAgent(caPath?: string): https.Agent {
+  // Garantir que a verificação de certificado esteja sempre ativa.
+  const rejectUnauthorized = true;
 
-  if (caPath) {
+  // Determinar o caminho da CA, se houver.
+  const resolvedCaPath = caPath ?? process.env.TLS_CA_CERT_PATH;
+
+  // Carregar o conteúdo da CA, se o caminho for fornecido.
+  let ca: Buffer | undefined;
+  if (resolvedCaPath) {
     try {
-      // Resolve caminho relativo ao diretório de trabalho atual.
-      const resolvedPath = path.resolve(caPath);
-      const caContent = fs.readFileSync(resolvedPath, 'utf8');
-
-      // Cria agente com a CA customizada. O Node já valida o certificado por padrão.
-      return new https.Agent({
-        ca: caContent,
-        // Não desabilitamos a verificação; `rejectUnauthorized` permanece true (padrão).
-      });
+      const absolutePath = path.isAbsolute(resolvedCaPath)
+        ? resolvedCaPath
+        : path.resolve(process.cwd(), resolvedCaPath);
+      ca = fs.readFileSync(absolutePath);
     } catch (err) {
-      // Em caso de falha ao ler o certificado, registra o erro e continua com o agente padrão.
-      console.error(`Erro ao carregar CA TLS a partir de "${caPath}":`, err);
-      // Fallback para agente padrão (verificação habilitada).
+      // Falha ao ler a CA personalizada: registra o erro e continua usando as CAs padrão.
+      console.error(`Failed to load custom TLS CA from ${resolvedCaPath}:`, err);
     }
   }
 
-  // Agente padrão – validação TLS habilitada.
-  return new https.Agent();
+  return new https.Agent({
+    rejectUnauthorized,
+    ca,
+  });
 }
 
 /**
- * Função utilitária para realizar requisições HTTPS usando o agente configurado.
- * Mantém a API anterior (caso existisse) mas garante que a verificação TLS nunca seja desativada.
+ * Helper para realizar requisições GET via HTTPS usando o agente criado por
+ * `createHttpsAgent`. Facilita a reutilização e centraliza a configuração de TLS.
  *
  * @param url URL completa da requisição.
- * @param options Opções adicionais do https.request.
+ * @param options Opções adicionais de requisição HTTPS.
  * @returns Promise que resolve com o corpo da resposta como string.
  */
-export function httpsGet(url: string, options: https.RequestOptions = {}): Promise<string> {
+export function httpsGet(
+  url: string,
+  options: https.RequestOptions = {}
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const agent = createHttpsAgent();
     const requestOptions: https.RequestOptions = {
