@@ -1,8 +1,12 @@
 // Ganchos de inicialização do Next.js (só no processo Node do servidor):
 // - provedores de IA: carrega a configuração, valida os modelos e retoma
 //   missões que pausaram esperando cota gratuita;
-// - agendador dos testes regulares de segurança (fuso America/Sao_Paulo).
-// SECURITY_SCHEDULER_ENABLED=false desliga o agendador (ex.: réplicas extras).
+// - agendador dos testes regulares de segurança (fuso America/Sao_Paulo);
+// - worker de missões: fila entre hosts (cada host pega o que couber).
+// Com vários hosts, o watchdog, o agendador e a fila de reanálise rodam em um
+// host por vez (trava com prazo no banco); não precisa desligar nada nas réplicas.
+// SECURITY_SCHEDULER_ENABLED=false ainda desliga o agendador neste host;
+// MISSION_WORKER_ENABLED=false faz o host só atender interface/API.
 // Os imports ficam dentro do `if` de NEXT_RUNTIME para o webpack retirá-los do
 // pacote edge (usam módulos node:*).
 export async function register() {
@@ -13,6 +17,9 @@ export async function register() {
       // Missões "em andamento" sem worker (reinício/queda) viram estado real e visível.
       const { startMissionWatchdog } = await import("./lib/recovery");
       startMissionWatchdog();
+      // Fila de missões entre hosts + sinal de vida deste worker.
+      const { startMissionWorker } = await import("./cluster/worker");
+      startMissionWorker();
       // Achados de segurança duplicados de varreduras antigas viram um só (idempotente).
       void (async () => {
         try {

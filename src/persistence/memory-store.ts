@@ -93,6 +93,8 @@ export class MemoryStore implements Store {
       resumeAt: null,
       runnerId: null,
       heartbeatAt: null,
+      queuedAt: null,
+      recoveries: 0,
       stage: null,
       lastError: null,
       idleWaves: 0,
@@ -178,11 +180,26 @@ export class MemoryStore implements Store {
     Object.assign(t, { status: "IN_PROGRESS", attempts, claimedBy: runnerId, claimedAt: now, heartbeatAt: now });
     return { ...t };
   }
+  async claimMission(missionId: string, runnerId: string, staleMs: number) {
+    const m = this.missions.get(missionId);
+    if (!m || ["COMPLETED", "FAILED", "CANCELLED"].includes(m.status)) return null;
+    const now = Date.now();
+    const free = !m.runnerId || m.runnerId === runnerId || !m.heartbeatAt || m.heartbeatAt.getTime() < now - staleMs;
+    if (!free) return null;
+    Object.assign(m, { runnerId, heartbeatAt: new Date(now), queuedAt: null });
+    return { ...m };
+  }
   async heartbeat(missionId: string, runnerId: string) {
     const now = new Date();
     const m = this.missions.get(missionId);
-    if (m) Object.assign(m, { heartbeatAt: now, runnerId });
+    if (!m || m.runnerId !== runnerId) return false;
+    m.heartbeatAt = now;
     for (const t of this.tasks.values()) if (t.missionId === missionId && (t.status === "IN_PROGRESS" || t.status === "IN_REVIEW")) t.heartbeatAt = now;
+    return true;
+  }
+  async releaseMission(missionId: string, runnerId: string) {
+    const m = this.missions.get(missionId);
+    if (m && m.runnerId === runnerId) Object.assign(m, { runnerId: null, heartbeatAt: new Date() });
   }
   async closeOpenTasks(missionId: string, reason: string) {
     let n = 0;

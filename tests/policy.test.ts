@@ -60,6 +60,8 @@ describe("guards", () => {
     status: "RUNNING",
     runnerId: null,
     heartbeatAt: null,
+    queuedAt: null,
+    recoveries: 0,
     stage: null,
     lastError: null, idleWaves: 0, lastReviewSig: null,
     costLimitUsd: 1,

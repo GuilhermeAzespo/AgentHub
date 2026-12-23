@@ -103,6 +103,8 @@ export interface BreakerState {
   until: number;
   reason: string;
   kind: "quota" | "down" | "misconfigured";
+  /** quando abriu (para a sincronização entre hosts saber se o "ok" do banco é mais novo) */
+  since?: number;
 }
 
 /** Fila, breaker e cache compartilhados (um registro por processo). */
@@ -130,7 +132,7 @@ export class ProviderRegistry {
   }
 
   open(provider: string, ms: number, kind: BreakerState["kind"], reason: string) {
-    this.breakers.set(provider, { until: kind === "misconfigured" ? Number.MAX_SAFE_INTEGER : this.now() + ms, reason, kind });
+    this.breakers.set(provider, { until: kind === "misconfigured" ? Number.MAX_SAFE_INTEGER : this.now() + ms, reason, kind, since: this.now() });
   }
 
   state(provider: string): BreakerState | null {

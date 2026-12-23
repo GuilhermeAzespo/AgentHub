@@ -52,6 +52,13 @@ npx vitest run tests/security-target.test.ts tests/security-report.test.ts   # a
 npm run typecheck
 npm run build     # build de produção (standalone)
 npx vitest run tests/mcp.test.ts   # MCP: chaves, escopos, Host/Origin, limites, auditoria sem segredos
+npx vitest run tests/cluster.test.ts   # vários hosts: reivindicação, parada quando outro host assume, fila na tela
+```
+
+Testes com PostgreSQL real (banco **descartável** já migrado e com seed; ficam pulados sem a variável, e os arquivos rodam em sequência):
+
+```bash
+RECOVERY_TEST_DATABASE_URL=postgresql://... npx vitest run   # inclui tests/cluster.pg.test.ts: dois hosts ao mesmo tempo, queda e retomada, travas, limite comum
 ```
 
 Teste de protocolo MCP de ponta a ponta (cliente oficial do SDK contra um servidor rodando; fica pulado sem as variáveis):
@@ -99,6 +106,7 @@ config/llm-routing.json    roteamento inicial por agente (a tela Provedores de I
                            relatório; instrumentation.ts liga o agendador
   mcp/                     servidor MCP: chaves (hash) e escopos, Host/Origin/HTTPS, limites,
                            auditoria, ferramentas/recursos/prompts (rota em app/mcp/route.ts)
+  cluster/                 vários hosts: fila de missões, worker, travas com prazo e limite comum
   persistence/
     store.ts               interface Store (porta de persistência)
     prisma-store.ts        implementação PostgreSQL/Prisma
@@ -134,6 +142,7 @@ Dockerfile, docker-entrypoint.sh, docker-compose.yml
 - **Performance** (`/performance`): chamadas, sucesso, latência média e p95, tokens, retries, fallbacks e erros de cota por provedor/modelo, por agente e por missão; filtros, exportação e benchmark. Veja [Performance e benchmark](#performance-e-benchmark).
 - **Provedores de IA** (`/configuracoes/ia`): perfil, chaves, modelo de cada agente, tetos e ritmo. Veja [Modelos gratuitos](#modelos-gratuitos-gemini-groq-e-openrouter).
 - **Acesso MCP** (`/configuracoes/mcp`, só administrador): criar, listar, girar e revogar chaves MCP, auditoria recente e a ajuda "como conectar o Muse". Veja [Servidor MCP](#servidor-mcp-muse-e-outros-clientes).
+- **Workers e fila** (`/configuracoes/workers`): hosts vivos, capacidade e ocupação, o que roda em cada um e a fila de missões. Veja [Vários hosts](#vários-hosts-divisão-automática-de-missões).
 
 ## Login e segurança
 
@@ -209,11 +218,24 @@ Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em es
 O que a tela mostra vem de uma fonte única ([src/domain/lifecycle.ts](src/domain/lifecycle.ts)), calculada a partir do estado real: status no banco, aprovação pendente, sinal de vida do worker e conteúdo da entrega.
 
 - **Reivindicação idempotente:** uma tarefa só passa de "A fazer" para "Fazendo" por compare-and-set, que grava quem pegou (`claimedBy`) e quando. Um segundo worker nunca executa a mesma tarefa.
-- **Heartbeat:** enquanto roda, o worker dá sinal a cada 15 s (missão e tarefas). Se outra réplica viva está com a missão, ninguém a executa em paralelo.
-- **Reconciliação no boot e watchdog:** ao subir e depois a cada minuto, uma missão "executando" sem sinal vira **Interrompida** (reinício) ou **Travada** (sem sinal), com o motivo e a última etapa. As tarefas que estavam "Fazendo" voltam para a fila. Tarefas e aprovações abertas de missões já encerradas são fechadas com o motivo. Nada é apagado: tudo fica em eventos.
+- **Heartbeat:** enquanto roda, o worker dá sinal a cada 15 s (missão e tarefas), no relógio do banco. O sinal só vale para o dono atual: um worker nunca "rouba de volta" uma missão que outro host assumiu.
+- **Reconciliação no boot e watchdog:** ao subir e depois a cada minuto, uma missão "executando" sem sinal vira **Interrompida** (reinício) ou **Travada** (sem sinal), com o host, o motivo e a última etapa. As tarefas que estavam "Fazendo" voltam para a fila. Dentro do limite de retomadas automáticas, ela volta sozinha para a fila e outro worker continua (veja abaixo). Tarefas e aprovações abertas de missões já encerradas são fechadas com o motivo. Nada é apagado: tudo fica em eventos.
 - **Limites e falta de progresso:** uma iteração é uma onda de tarefas em paralelo (em geral 2 chamadas por tarefa). Os padrões são conservadores (12 iterações, 40 chamadas, 15 por agente) e aparecem na criação da missão. Se a missão andar em círculo (mesma entrega, mesma devolução, mesmos ajustes pedidos, várias iterações sem concluir nada) ela pausa **antes** do teto. Cada aprovação de limite diz exatamente o que libera ("+5 iterações e até +10 chamadas"), mostra o trabalho feito até ali e oferece encerrar mantendo o parcial. Nunca é ilimitado.
 - **Ações:** **Retomar**, **Cancelar** e **Reenfileirar** (tarefas com falha voltam para a fila) aparecem na missão e em Entregas, conforme o estado.
 - **Entregas:** mostram o estado real, o próximo passo, a última atividade e **o que falta** para concluir: arquivos, commits, testes/build (ou o motivo de não rodarem), revisão da Vera, portão de segurança, PR (ou o motivo) e sua aprovação.
+
+## Vários hosts (divisão automática de missões)
+
+Dá para rodar o AgentHub em mais de um host (réplicas no Easypanel, outra máquina) usando o **mesmo PostgreSQL**. Não há nada para ligar: cada host com o worker ativo pega missões de uma fila comum.
+
+- **Fila:** "Iniciar", "Retomar", aprovações e a retomada por cota põem a missão na fila (`Mission.queuedAt`). O host que recebeu o clique roda na hora se tiver vaga; senão, qualquer outro worker pega em até `MISSION_QUEUE_POLL_MS` (5 s), em ordem de chegada, até `MISSION_WORKER_CONCURRENCY` missões por host.
+- **Nunca duas vezes:** pegar a missão é uma reivindicação atômica no banco (compare-and-set com o relógio do PostgreSQL, em UTC). Dois hosts clicando "Retomar" ao mesmo tempo: um pega, o outro desiste. Pausar tira da fila.
+- **Queda de host:** sem sinal por `MISSION_STALL_MINUTES`, o watchdog põe a missão de volta na fila e outro worker continua de onde parou, até `MISSION_AUTO_RECOVERIES` vezes por missão (padrão 2). Passou disso, ela pausa e espera você. Retomar ou aprovar zera a contagem.
+- **Arquivos do código:** missão com workspace só vai para um host que enxerga a pasta dela. Monte **o mesmo volume** em `WORKSPACE_ROOT` em todos os hosts para qualquer um pegar qualquer missão; sem isso, a missão espera o host que a criou (a tela avisa).
+- **Um host por vez:** watchdog, agendador de segurança e fila de reanálise do Rex/Bia usam travas com prazo no banco (`ClusterLease`). Se o host que segura cair, a trava vence e outro assume. A reanálise de uma execução também é travada (o botão em um host e a fila em outro não rodam juntos).
+- **Estado comum:** o limite por minuto do MCP é contado no banco (vale para todos os hosts juntos); bloqueios de provedor por cota/queda e o consumo do dia são sincronizados a cada 30 s.
+- **Host só de interface:** `MISSION_WORKER_ENABLED=false` faz o host atender a tela e a API sem rodar missões.
+- **Tela:** **Workers e fila** mostra os hosts vivos, capacidade, ocupação, último sinal, o que está rodando em cada um e a fila (com o motivo de espera). A missão mostra em que host está rodando; o `agenthub_system_status` do MCP também traz os workers.
 
 ## Entrega de código
 
@@ -591,14 +613,19 @@ Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente
 | `ADMIN_NAME` | não | `Administrador` | Nome exibido do administrador inicial. |
 | `MOCK_LATENCY_MS` | não | `0` | Latência artificial do mock (ms). |
 | `TASK_TIMEOUT_MS` | não | `60000` | Timeout por chamada de agente. |
-| `MISSION_STALL_MINUTES` | não | `3` | Sem sinal do worker por mais que isso, a missão aparece como travada e o watchdog a pausa com o motivo. |
+| `MISSION_STALL_MINUTES` | não | `3` | Sem sinal do worker por mais que isso, a missão aparece como travada e o watchdog a devolve para a fila (ou pausa com o motivo, passado o limite de retomadas). |
 | `MISSION_WATCHDOG_INTERVAL_MS` | não | `60000` | Intervalo do watchdog de missões (mínimo 15 s). |
+| `MISSION_WORKER_ENABLED` | não | `true` | `false` = este host só atende interface/API e não roda missões. |
+| `MISSION_WORKER_CONCURRENCY` | não | `3` | Missões ao mesmo tempo neste host (1 a 20). |
+| `MISSION_QUEUE_POLL_MS` | não | `5000` | De quanto em quanto tempo o worker olha a fila (1 s a 60 s). |
+| `MISSION_AUTO_RECOVERIES` | não | `2` | Retomadas automáticas em outro worker por missão depois de queda (0 = sempre pausa e espera você). |
+| `WORKER_NAME` | não | `HOSTNAME` | Nome do host na tela Workers e no estado da missão. |
 | `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas, o "hoje" do calendário e o custo do dia. |
 | `GITHUB_TOKEN` | não | — | Token do GitHub (segredo, só no servidor) para branch, commits, PR, checks e merge. Vazio = entrega local com `.zip`/`.patch`. |
 | `WORKSPACE_ROOT` | não | `./.workspaces` (imagem: `/data/workspaces`) | Pasta dos workspaces. No Easypanel, monte um volume persistente nela. |
 | `WORKSPACE_EXEC_ENABLED` | não | `false` | `true` executa de verdade os comandos permitidos neste container (veja os riscos no guia de deploy). |
 | `WORKSPACE_EXEC_TIMEOUT_MS` | não | `120000` | Tempo máximo de cada comando de teste/build. |
-| `SECURITY_SCHEDULER_ENABLED` | não | `true` | `false` desliga o agendador dos testes regulares neste serviço (ex.: quando há um `worker`). |
+| `SECURITY_SCHEDULER_ENABLED` | não | `true` | `false` desliga o agendador dos testes regulares neste serviço. Com vários hosts não é preciso: ele roda em um por vez (trava no banco). |
 | `SECURITY_SCHEDULER_INTERVAL_MS` | não | `60000` | De quanto em quanto tempo o agendador procura testes vencidos. |
 | `SECURITY_EXTERNAL_TOOLS` | não | `true` | `false` não tenta rodar as ferramentas externas (só as verificações embutidas). |
 | `SECURITY_TOOL_TIMEOUT_MS` | não | `180000` | Timeout de cada ferramenta externa. |

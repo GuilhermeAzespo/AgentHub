@@ -6,6 +6,8 @@
 // aprovação): o roteador pula o pago e registra o bloqueio. SOMENTE NO SERVIDOR.
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/persistence/db";
+import { RUNNER_ID } from "@/cluster/identity";
+import { acquireLease, releaseLease } from "@/cluster/lease";
 import { PrismaStore } from "@/persistence/prisma-store";
 import { agentSystemPrompt } from "@/orchestrator/prompts";
 import { ensureLlmSettings } from "@/lib/llm-server";
@@ -120,6 +122,15 @@ export async function retryAiAnalysis(
       ok: false,
       status: "busy",
       message: "A reanálise desta execução já está rodando.",
+      nextRetryAt: null,
+    };
+  // Entre hosts: trava por execução (o botão em um host e a fila em outro não reanalisam juntos).
+  const leaseName = `security:ai-retry:${scanId}`;
+  if (!(await acquireLease(prisma, leaseName, RUNNER_ID, 15 * 60_000).catch(() => true)))
+    return {
+      ok: false,
+      status: "busy",
+      message: "A reanálise desta execução já está rodando em outro worker.",
       nextRetryAt: null,
     };
   busy.add(scanId);
@@ -438,11 +449,17 @@ export async function retryAiAnalysis(
     };
   } finally {
     busy.delete(scanId);
+    await releaseLease(prisma, leaseName, RUNNER_ID).catch(() => undefined);
   }
 }
 
-/** Laço da fila (chamado a cada 30 s): reanalisa o que venceu, uma execução por vez. */
+/**
+ * Laço da fila (chamado a cada 30 s): reanalisa o que venceu, uma execução por vez.
+ * Com vários hosts, só quem segura a trava "security:ai-retry-queue" roda a volta.
+ */
 export async function resumeAiRetries(now = new Date()): Promise<number> {
+  const held = await acquireLease(prisma, "security:ai-retry-queue", RUNNER_ID, 45_000).catch(() => true);
+  if (!held) return 0;
   const due = await prisma.securityScan.findMany({
     where: { aiStatus: "pending", aiNextRetryAt: { lte: now } },
     orderBy: { aiNextRetryAt: "asc" },

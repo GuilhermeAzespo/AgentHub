@@ -3,6 +3,8 @@
 // entram pela IA (MockProvider no modo simulação); o resto é ferramenta.
 // SOMENTE NO SERVIDOR.
 import { prisma } from "@/persistence/db";
+import { RUNNER_ID } from "@/cluster/identity";
+import { acquireLease } from "@/cluster/lease";
 import { DEFAULT_MAX_ITERATIONS } from "@/domain/types";
 import { PrismaStore } from "@/persistence/prisma-store";
 import type { LLMProvider } from "@/providers/types";
@@ -360,6 +362,9 @@ export function startSecurityScheduler() {
   if (sched.__agenthubSecurityScheduler) return;
   const everyMs = Math.max(15_000, Number(process.env.SECURITY_SCHEDULER_INTERVAL_MS) || 60_000);
   const tick = async () => {
+    // Vários hosts: só quem segura a trava roda a volta (cada agenda também tem a sua trava).
+    const held = await acquireLease(prisma, "security:scheduler", RUNNER_ID, everyMs + 15_000).catch(() => false);
+    if (!held) return;
     try {
       const sec = getSecurity();
       await sec.expireRiskAcceptances();

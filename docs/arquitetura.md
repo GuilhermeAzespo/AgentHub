@@ -201,7 +201,16 @@ Configuração efetiva = padrão do catálogo < variáveis de ambiente < tela (c
 
 ### Execução em segundo plano
 
-As rotas da API disparam `runMission` sem aguardar (`runInBackground`) e respondem na hora. As telas acompanham por polling (`router.refresh`). Limitação da v0.1: se o processo reiniciar no meio de uma missão, ela fica parada até alguém clicar em **Retomar**. Tarefas que estavam `IN_PROGRESS` nesse momento precisam de recuperação manual. O roadmap prevê uma fila persistente.
+As rotas da API põem a missão na fila persistente (`runInBackground` → `Mission.queuedAt`) e respondem na hora; o host que recebeu o pedido roda já se tiver vaga, senão qualquer worker (`src/cluster/worker.ts`, um laço por processo) pega da fila. As telas acompanham por polling (`router.refresh`).
+
+Entre hosts (todos no mesmo PostgreSQL):
+
+- `Store.claimMission` reivindica por compare-and-set com o relógio do banco (`now() AT TIME ZONE 'UTC'`, igual ao que o Prisma grava); `heartbeat` e `releaseMission` só valem para o dono atual, e o laço do orquestrador para na próxima onda se o dono mudou.
+- O watchdog (`src/lib/recovery.ts`) devolve para a fila a missão cujo dono parou de dar sinal, até `MISSION_AUTO_RECOVERIES` vezes; tarefas `IN_PROGRESS` dela voltam para `TODO`.
+- Missão com workspace só vai para um host que enxerga a pasta (`WorkspaceFS.exists`).
+- Laços únicos (watchdog, agendador de segurança, fila de reanálise) e a reanálise de cada execução usam `ClusterLease` (`src/cluster/lease.ts`).
+- O limite do MCP usa `RateCounter` (`src/cluster/rate.ts`); breakers e consumo do dia dos provedores são sincronizados de `ProviderHealth`/`LlmCall` a cada 30 s.
+- Cada processo registra o sinal em `WorkerNode` (tela **Workers e fila**).
 
 ## Estendendo
 

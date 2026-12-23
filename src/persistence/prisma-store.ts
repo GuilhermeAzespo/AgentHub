@@ -160,12 +160,32 @@ export class PrismaStore implements Store {
     if (r.count !== 1) return null;
     return this.getTask(id);
   }
+  // Relógio do banco (em UTC, como o Prisma grava): hosts com relógios diferentes
+  // não confundem "sinal velho" com "worker morto".
+  async claimMission(missionId: string, runnerId: string, staleMs: number) {
+    const rows = await this.db.$queryRaw<{ id: string }[]>`
+      UPDATE "Mission"
+         SET "runnerId" = ${runnerId}, "heartbeatAt" = (now() AT TIME ZONE 'UTC'), "queuedAt" = NULL, "updatedAt" = (now() AT TIME ZONE 'UTC')
+       WHERE "id" = ${missionId}
+         AND "status" NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+         AND ("runnerId" IS NULL OR "runnerId" = ${runnerId} OR "heartbeatAt" IS NULL
+              OR "heartbeatAt" < (now() AT TIME ZONE 'UTC') - (${Math.max(1, Math.round(staleMs))}::integer * interval '1 millisecond'))
+      RETURNING "id"`;
+    return rows.length === 1 ? this.getMission(missionId) : null;
+  }
   async heartbeat(missionId: string, runnerId: string) {
-    const now = new Date();
-    await this.db.$transaction([
-      this.db.mission.updateMany({ where: { id: missionId }, data: { heartbeatAt: now, runnerId } }),
-      this.db.task.updateMany({ where: { missionId, status: { in: ["IN_PROGRESS", "IN_REVIEW"] } }, data: { heartbeatAt: now } }),
-    ]);
+    const n = await this.db.$executeRaw`
+      UPDATE "Mission" SET "heartbeatAt" = (now() AT TIME ZONE 'UTC') WHERE "id" = ${missionId} AND "runnerId" = ${runnerId}`;
+    if (n !== 1) return false;
+    await this.db.$executeRaw`
+      UPDATE "Task" SET "heartbeatAt" = (now() AT TIME ZONE 'UTC')
+       WHERE "missionId" = ${missionId} AND "status" IN ('IN_PROGRESS', 'IN_REVIEW')`;
+    return true;
+  }
+  async releaseMission(missionId: string, runnerId: string) {
+    await this.db.$executeRaw`
+      UPDATE "Mission" SET "runnerId" = NULL, "heartbeatAt" = (now() AT TIME ZONE 'UTC'), "updatedAt" = (now() AT TIME ZONE 'UTC')
+       WHERE "id" = ${missionId} AND "runnerId" = ${runnerId}`;
   }
   async closeOpenTasks(missionId: string, reason: string) {
     const open = await this.db.task.findMany({ where: { missionId, status: { in: ["TODO", "IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"] } }, select: { id: true, reviewNotes: true } });

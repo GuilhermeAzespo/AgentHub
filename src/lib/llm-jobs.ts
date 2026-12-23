@@ -157,7 +157,7 @@ export async function resumeQuotaWaits(now = new Date()): Promise<number> {
     const r = await prisma.mission.updateMany({ where: { id: m.id, status: "PAUSED" }, data: { resumeAt: null, waitReason: null } });
     if (!r.count) continue;
     await prisma.event.create({ data: { missionId: m.id, type: "QUOTA_RESUMED", summary: "Cota gratuita deve ter voltado: missão retomada automaticamente." } });
-    runInBackground(m.id);
+    runInBackground(m.id, { byUser: false });
   }
   return due.length;
 }
@@ -181,6 +181,45 @@ export function rehydrateBreakers(
     n++;
   }
   return n;
+}
+
+type HealthRow = { provider: string; status: string; cooldownUntil: Date | null; breakerReason: string | null; lastError: string | null; lastOkAt?: Date | null };
+
+/**
+ * Sincroniza o breaker deste host com o que os outros hosts gravaram em
+ * ProviderHealth (a cada 30 s): cota/queda vigente descoberta por outro host
+ * abre aqui também (sem martelar o provedor); "ok" gravado DEPOIS que este
+ * breaker abriu libera aqui. Configuração errada não é copiada (cada host revalida).
+ */
+export function syncBreakers(
+  rows: HealthRow[],
+  reg: { breakers: Map<string, { until: number; kind: string; since?: number }>; open(provider: string, ms: number, kind: "quota" | "down", reason: string): void; release(provider: string | null): void },
+  now = Date.now(),
+): { opened: number; released: number } {
+  let opened = 0;
+  let released = 0;
+  for (const r of rows) {
+    const local = reg.breakers.get(r.provider);
+    const until = r.cooldownUntil?.getTime() ?? 0;
+    if ((r.status === "quota" || r.status === "down") && until > now) {
+      if (!local || (local.kind !== "misconfigured" && local.until < until - 1_000)) {
+        reg.open(r.provider, until - now, r.status, r.breakerReason ?? r.lastError ?? r.status);
+        opened++;
+      }
+    } else if (r.status === "ok" && local && local.kind !== "misconfigured" && r.lastOkAt && r.lastOkAt.getTime() > (local.since ?? Number.MAX_SAFE_INTEGER)) {
+      reg.release(r.provider);
+      released++;
+    }
+  }
+  return { opened, released };
+}
+
+/** Breakers + consumo do dia vindos do banco (todos os hosts gravam lá). */
+async function syncProviderState() {
+  const rows = await prisma.providerHealth.findMany({ select: { provider: true, status: true, cooldownUntil: true, breakerReason: true, lastError: true, lastOkAt: true } });
+  syncBreakers(rows, sharedRegistry());
+  const usage = await quotaUsageToday();
+  for (const [id, byClass] of Object.entries(usage)) sharedRegistry().ledger.seed(id, byClass);
 }
 
 /** Chamadas reais (sem cache) do dia de cota de cada provedor gratuito, por tipo de trabalho. */
@@ -223,6 +262,8 @@ export function startLlmJobs() {
     for (const id of ALL_PROVIDERS) if (cfg.keys[id] && (PROVIDERS[id].kind === "free" || cfg.allowPaid)) await validateModels(id).catch(() => null);
   })();
   g.__agenthubLlmJobs = setInterval(() => {
+    // Vários hosts: o que um descobriu sobre cota/queda vale para todos.
+    void syncProviderState().catch((e) => console.error("[ia] sincronizar provedores entre hosts:", (e as Error).message));
     void ensureLlmSettings().then(() => resumeQuotaWaits()).catch((e) => console.error("[ia] retomada por cota:", (e as Error).message));
     // Fila de reanálise do Rex/Bia (execuções de segurança que fecharam sem IA).
     void import("@/security/ai-retry")

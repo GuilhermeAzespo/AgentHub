@@ -148,8 +148,20 @@ export interface Store {
    * mais em "A fazer" — nunca duas execuções da mesma tarefa.
    */
   claimTask(id: string, runnerId: string, attempts: number): Promise<TaskRecord | null>;
-  /** Sinal de vida do worker: missão e tarefas em andamento dela. */
-  heartbeat(missionId: string, runnerId: string): Promise<void>;
+  /**
+   * Reivindica a missão de forma atômica para este worker (compare-and-set no
+   * banco, com o relógio do banco): só pega se ninguém está com ela, se já é
+   * deste worker ou se o dono parou de dar sinal há mais de staleMs. Tira da fila.
+   * Devolve null se outro worker vivo está com ela ou se ela foi encerrada.
+   */
+  claimMission(missionId: string, runnerId: string, staleMs: number): Promise<MissionRecord | null>;
+  /**
+   * Sinal de vida do worker: missão e tarefas em andamento dela. Só vale para
+   * o dono atual: devolve false se outro worker assumiu (nunca "rouba" de volta).
+   */
+  heartbeat(missionId: string, runnerId: string): Promise<boolean>;
+  /** Larga a missão, só se ainda for deste worker. */
+  releaseMission(missionId: string, runnerId: string): Promise<void>;
   /** Encerra (CANCELLED) as tarefas abertas de uma missão encerrada, com o motivo. */
   closeOpenTasks(missionId: string, reason: string): Promise<number>;
 

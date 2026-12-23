@@ -13,6 +13,7 @@ import { keySources } from "@/lib/llm-server";
 import { scanResultLabel, type AiAnalysis } from "@/security/ai-status";
 import { authorizationState } from "@/security/target";
 import { maskEvidence, maskSecrets } from "@/security/types";
+import { listWorkers, queueDepth } from "@/cluster/queue";
 import { encodeCursor } from "./guard";
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -47,7 +48,7 @@ export async function systemStatus() {
     db = "error";
   }
   const st = providerStatus();
-  const [byStatus, pendingApprovals, openFindings, aiPending, providers] =
+  const [byStatus, pendingApprovals, openFindings, aiPending, providers, workers, queued] =
     await Promise.all([
       prisma.mission.groupBy({ by: ["status"], _count: { _all: true } }),
       prisma.approval.count({ where: { status: "PENDING" } }),
@@ -58,7 +59,10 @@ export async function systemStatus() {
       }),
       prisma.securityScan.count({ where: { aiStatus: "pending" } }),
       providerSummary(),
+      listWorkers(prisma).catch(() => []),
+      queueDepth(prisma).catch(() => 0),
     ]);
+  const alive = workers.filter((w) => w.alive);
   return {
     service: "agenthub",
     db,
@@ -72,6 +76,15 @@ export async function systemStatus() {
       openFindings.map((x) => [x.severity, x._count._all]),
     ),
     securityScansAwaitingAi: aiPending,
+    // Divisão entre hosts: só host, capacidade e ocupação (sem ids de processo).
+    workers: {
+      alive: alive.length,
+      acceptingMissions: alive.filter((w) => w.acceptsMissions).length,
+      capacity: alive.filter((w) => w.acceptsMissions).reduce((s, w) => s + w.capacity, 0),
+      running: alive.reduce((s, w) => s + w.running, 0),
+      queued,
+      hosts: alive.map((w) => ({ host: w.host, acceptsMissions: w.acceptsMissions, capacity: w.capacity, running: w.running })),
+    },
     providers: providers.map((p) => ({
       id: p.id,
       name: p.name,
@@ -113,6 +126,8 @@ export async function listMissions(f: {
       waitReason: true,
       resumeAt: true,
       heartbeatAt: true,
+      queuedAt: true,
+      runnerId: true,
       stage: true,
       lastError: true,
       createdAt: true,
@@ -138,6 +153,7 @@ export async function listMissions(f: {
         status: m.status,
         state: life.label,
         detail: cut(life.detail, 300),
+        worker: life.host ?? null,
         tasks: {
           total: m.tasks.length,
           done: m.tasks.filter((t) => t.status === "DONE").length,
@@ -212,6 +228,8 @@ export async function getMission(id: string) {
       label: life.label,
       detail: cut(life.detail, 500),
       next: cut(life.next, 300),
+      worker: life.host ?? null,
+      queuedAt: iso(m.queuedAt),
     },
     autonomy: m.autonomy,
     sensitive: m.sensitive,

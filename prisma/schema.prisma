@@ -240,6 +240,10 @@ model Mission {
   /// worker vivo: id do processo que está com a missão e último sinal dele
   runnerId         String?
   heartbeatAt      DateTime?
+  /// Fila entre hosts: pronta para rodar, esperando um worker livre pegar (null = fora da fila)
+  queuedAt         DateTime?
+  /// Retomadas automáticas em outro worker depois de uma queda (zera quando você retoma)
+  recoveries       Int       @default(0)
   /// etapa atual em linguagem simples ("Kai executando T2", "Vera revisando")
   stage            String?
   /// último erro/motivo de parada mostrado na tela
@@ -269,6 +273,41 @@ model Mission {
   updatedAt DateTime @updatedAt
 
   @@index([status])
+  @@index([queuedAt])
+}
+
+/// Processo (host) do AgentHub que roda missões. Cada um dá sinal de vida a cada poucos segundos.
+model WorkerNode {
+  /// mesmo id que aparece em Mission.runnerId (host:pid:sufixo)
+  id              String   @id
+  host            String
+  pid             Int
+  /// false = só atende a interface (MISSION_WORKER_ENABLED=false)
+  acceptsMissions Boolean  @default(true)
+  capacity        Int      @default(3)
+  running         Int      @default(0)
+  startedAt       DateTime @default(now())
+  heartbeatAt     DateTime @default(now())
+
+  @@index([heartbeatAt])
+}
+
+/// Trava com prazo entre hosts: só quem segura roda o laço (watchdog, agendador, fila de reanálise).
+model ClusterLease {
+  name      String   @id
+  holder    String
+  until     DateTime
+  updatedAt DateTime @default(now())
+}
+
+/// Contador por janela de 1 minuto, comum a todos os hosts (limite do MCP).
+model RateCounter {
+  key    String
+  window DateTime
+  count  Int      @default(0)
+
+  @@id([key, window])
+  @@index([window])
 }
 
 model Task {

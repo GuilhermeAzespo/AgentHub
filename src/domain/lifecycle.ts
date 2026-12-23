@@ -72,6 +72,10 @@ export interface MissionLifeInput {
   stage?: string | null;
   lastError?: string | null;
   updatedAt?: Date | null;
+  /** fila entre hosts: esperando um worker pegar desde */
+  queuedAt?: Date | null;
+  /** worker (host:pid:sufixo) que está com a missão */
+  runnerId?: string | null;
   /** aprovações pendentes da missão */
   pending: ApprovalKind[];
   /** tarefas (só o status) */
@@ -91,7 +95,18 @@ export interface MissionLife {
   /** próxima ação, em linguagem simples */
   next: string;
   actions: MissionAction[];
+  /** host do worker que está rodando agora (só quando executando com sinal recente) */
+  host?: string | null;
 }
+
+/** "host" de um runnerId (host:pid:sufixo). */
+export function hostOfRunner(runnerId: string | null | undefined): string | null {
+  if (!runnerId) return null;
+  const parts = runnerId.split(":");
+  return parts.length >= 3 ? parts.slice(0, -2).join(":") : runnerId;
+}
+
+const hhmm = (d: Date) => d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" });
 
 const TONE: Record<LifecycleKey, string> = {
   waiting: "border-slate-500/40 text-slate-300",
@@ -155,13 +170,18 @@ export function deriveMissionLife(m: MissionLifeInput, now = new Date(), staleAf
     return life("interrupted", "Parada sem decisão pendente", "A missão diz aguardar aprovação, mas nenhuma está pendente.", "Retome ou cancele.", ["resume", "cancel"]);
   }
 
+  const queued = m.queuedAt ? `Na fila desde ${hhmm(m.queuedAt)}: o próximo worker livre (em qualquer host) pega.` : null;
   if (m.status === "PAUSED") {
-    if (m.resumeAt) return life("paused_quota", "Aguardando cota gratuita", m.waitReason ?? "Cota gratuita esgotada.", `Retoma sozinha às ${m.resumeAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" })}.`, ["resume", "cancel"]);
+    if (m.resumeAt) return life("paused_quota", "Aguardando cota gratuita", m.waitReason ?? "Cota gratuita esgotada.", `Retoma sozinha às ${hhmm(m.resumeAt)}.`, ["resume", "cancel"]);
+    if (queued) return life("queued", "Na fila", m.waitReason ? `${m.waitReason} ${queued}` : queued, "Começa sozinha assim que um worker tiver vaga.", ["cancel"]);
     if (m.waitReason) return life("interrupted", "Interrompida", m.waitReason, failed ? "Reenfileire as tarefas que falharam ou cancele." : "Retome ou cancele.", failed ? ["requeue", "cancel"] : ["resume", "cancel"]);
     return life("queued", "Na fila", "Esperando um worker pegar a missão.", "Começa em instantes; se não começar, retome.", ["resume", "cancel"]);
   }
 
-  if (m.status === "DRAFT") return life("waiting", "Aguardando início", "A missão ainda não foi iniciada.", "Inicie a missão.", ["resume", "cancel"]);
+  if (m.status === "DRAFT") {
+    if (queued) return life("queued", "Na fila", queued, "Começa sozinha assim que um worker tiver vaga.", ["cancel"]);
+    return life("waiting", "Aguardando início", "A missão ainda não foi iniciada.", "Inicie a missão.", ["resume", "cancel"]);
+  }
 
   // PLANNING / RUNNING: precisa de worker vivo.
   const beat = m.heartbeatAt ?? m.updatedAt ?? null;
@@ -170,10 +190,12 @@ export function deriveMissionLife(m: MissionLifeInput, now = new Date(), staleAf
     const since = beat ? beat.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }) : "desconhecida";
     return life("stalled", "Travada", `Marcada como em execução, mas nenhum worker deu sinal desde ${since}.${m.stage ? ` Última etapa: ${m.stage}.` : ""}`, "Retome (as tarefas voltam para a fila) ou cancele.", ["resume", "cancel"]);
   }
-  if (m.status === "PLANNING") return life("running", "Planejando", m.stage ?? "Atlas e Sofia montam o plano.", "Aguarde o plano.", ["cancel"]);
-  if (ws?.status === "IN_REVIEW") return life("in_review", "Em revisão", m.stage ?? "Vera revisa o código (lint, testes, build e diff).", "Aguarde a revisão.", ["cancel"]);
+  const host = hostOfRunner(m.runnerId);
+  const withHost = (l: MissionLife): MissionLife => ({ ...l, host });
+  if (m.status === "PLANNING") return withHost(life("running", "Planejando", m.stage ?? "Atlas e Sofia montam o plano.", "Aguarde o plano.", ["cancel"]));
+  if (ws?.status === "IN_REVIEW") return withHost(life("in_review", "Em revisão", m.stage ?? "Vera revisa o código (lint, testes, build e diff).", "Aguarde a revisão.", ["cancel"]));
   const detail = m.stage ?? (doing ? `${doing} tarefa(s) em andamento.` : open ? "Entre uma etapa e outra." : "Finalizando.");
-  return life("running", "Executando", detail, ws && ws.changes === 0 ? "Ainda sem alterações no código: a primeira tarefa está produzindo." : "Aguarde a próxima etapa.", ["cancel"]);
+  return withHost(life("running", "Executando", detail, ws && ws.changes === 0 ? "Ainda sem alterações no código: a primeira tarefa está produzindo." : "Aguarde a próxima etapa.", ["cancel"]));
 }
 
 // ------------------------------------------------------------------ critério de conclusão da entrega

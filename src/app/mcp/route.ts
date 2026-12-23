@@ -7,17 +7,23 @@ import {
   clientIp,
   corsHeaders,
   mcpConfig,
-  RateLimiter,
   securityHeaders,
   type McpConfig,
 } from "@/mcp/guard";
 import { buildMcpServer } from "@/mcp/server";
+import { SharedRateLimiter } from "@/cluster/rate";
+import { prisma } from "@/persistence/db";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+// Limites contados no banco: valem para todos os hosts juntos (não "60 por host").
 const g = globalThis as unknown as {
-  __agenthubMcpLimits?: { key: RateLimiter; fail: RateLimiter; perMin: number };
+  __agenthubMcpLimits?: {
+    key: SharedRateLimiter;
+    fail: SharedRateLimiter;
+    perMin: number;
+  };
 };
 function limiters(cfg: McpConfig) {
   if (
@@ -25,8 +31,8 @@ function limiters(cfg: McpConfig) {
     g.__agenthubMcpLimits.perMin !== cfg.ratePerMin
   ) {
     g.__agenthubMcpLimits = {
-      key: new RateLimiter(cfg.ratePerMin),
-      fail: new RateLimiter(30),
+      key: new SharedRateLimiter(prisma, cfg.ratePerMin, "mcp:key"),
+      fail: new SharedRateLimiter(prisma, 30, "mcp:fail"),
       perMin: cfg.ratePerMin,
     };
   }
@@ -79,7 +85,7 @@ export async function POST(req: Request): Promise<Response> {
   const auth = await authenticate(req.headers.get("authorization"), ip);
   if (!auth.ok) {
     const failKey = `ip:${ip ?? "?"}`;
-    const f = lim.fail.take(failKey);
+    const f = await lim.fail.take(failKey);
     await audit({
       keyId: auth.keyId ?? null,
       keyPrefix: auth.prefix ?? null,
@@ -102,7 +108,7 @@ export async function POST(req: Request): Promise<Response> {
   }
   const caller = auth.caller;
 
-  const rl = lim.key.take(caller.keyId);
+  const rl = await lim.key.take(caller.keyId);
   if (!rl.ok) {
     await audit({
       keyId: caller.keyId,

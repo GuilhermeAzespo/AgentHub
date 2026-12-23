@@ -17,6 +17,7 @@ import type {
 } from "@/domain/types";
 import { DEFAULT_MAX_ITERATIONS, DEFAULT_MISSION_CEILINGS, TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
 import { stallMs } from "@/domain/lifecycle";
+import { RUNNER_ID } from "@/cluster/identity";
 import type { CallMeta, LLMProvider, LLMPurpose } from "@/providers/types";
 import { ProviderDecisionError, QuotaExhaustedError } from "@/providers/types";
 import type { Store } from "@/persistence/store";
@@ -93,8 +94,12 @@ export function isMissionRunning(missionId: string): boolean {
 }
 
 /** Identidade deste processo (worker) nas reivindicações e no heartbeat. */
-const gr = globalThis as unknown as { __agenthubRunnerId?: string };
-export const RUNNER_ID = (gr.__agenthubRunnerId ??= `${(typeof process !== "undefined" && process.env.HOSTNAME) || "local"}:${typeof process !== "undefined" ? process.pid : 0}:${Math.random().toString(36).slice(2, 8)}`);
+export { RUNNER_ID };
+
+/** Quantas missões este processo está rodando agora (capacidade da fila). */
+export function localRunningCount(): number {
+  return inFlight.size;
+}
 
 /** Intervalo do sinal de vida enquanto a missão roda (o watchdog considera travada após MISSION_STALL_MINUTES). */
 const HEARTBEAT_MS = 15_000;
@@ -152,16 +157,30 @@ export class Orchestrator {
     let timer: ReturnType<typeof setInterval> | null = null;
     // O heartbeat só começa depois que drive() confirmou que a missão é deste worker
     // (senão um segundo processo "roubaria" a missão de uma réplica viva).
+    let warned = false;
     const own = () => {
-      timer = setInterval(() => void this.store.heartbeat(missionId, RUNNER_ID).catch(() => undefined), HEARTBEAT_MS);
+      timer = setInterval(
+        () =>
+          void this.store
+            .heartbeat(missionId, RUNNER_ID)
+            .then((mine) => {
+              // Outro host assumiu (este ficou sem sinal por tempo demais): o laço para na próxima onda.
+              if (!mine && !warned) {
+                warned = true;
+                console.warn(`[orquestrador] missão ${missionId}: outro worker assumiu; este para na próxima etapa.`);
+              }
+            })
+            .catch(() => undefined),
+        HEARTBEAT_MS,
+      );
       (timer as { unref?: () => void }).unref?.();
     };
     const p = this.drive(missionId, own).finally(async () => {
       if (!timer) return void inFlight.delete(missionId);
       clearInterval(timer);
       inFlight.delete(missionId);
-      // Larga a missão: sem worker, o estado na tela não pode dizer "executando".
-      await this.store.updateMission(missionId, { runnerId: null, heartbeatAt: new Date() }).catch(() => undefined);
+      // Larga a missão (só se ainda for deste worker): sem worker, a tela não pode dizer "executando".
+      await this.store.releaseMission(missionId, RUNNER_ID).catch(() => undefined);
     });
     inFlight.set(missionId, p);
     return p;
@@ -189,7 +208,8 @@ export class Orchestrator {
     if (TERMINAL_MISSION_STATUSES.includes(m.status)) throw new Error("A missão já foi encerrada");
     if (m.status === "PAUSED" && !m.resumeAt) return m;
     const why = `Pausada por ${by}${note?.trim() ? `: ${note.trim()}` : ""}. Retome para continuar de onde parou.`.slice(0, 500);
-    const updated = await this.store.updateMission(missionId, { status: "PAUSED", waitReason: why, resumeAt: null });
+    // Sai da fila também: nenhum host pega uma missão que você pausou.
+    const updated = await this.store.updateMission(missionId, { status: "PAUSED", waitReason: why, resumeAt: null, queuedAt: null });
     await this.store.addEvent({ missionId, type: "MISSION_PAUSED", summary: why, data: { by } });
     return updated;
   }
@@ -203,6 +223,9 @@ export class Orchestrator {
     if (!m) throw new Error("Missão não encontrada");
     if (TERMINAL_MISSION_STATUSES.includes(m.status)) throw new Error("A missão já foi encerrada");
     if (isMissionRunning(missionId)) throw new Error("A missão está rodando agora.");
+    if (m.runnerId && m.runnerId !== RUNNER_ID && m.heartbeatAt && Date.now() - m.heartbeatAt.getTime() < stallMs()) {
+      throw new Error("A missão está rodando agora em outro worker.");
+    }
     let n = 0;
     for (const t of await this.store.listTasks(missionId)) {
       if (t.status === "FAILED" || t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") {
@@ -444,11 +467,13 @@ export class Orchestrator {
     if (!mission) throw new Error("Missão não encontrada");
     if (TERMINAL_MISSION_STATUSES.includes(mission.status)) return mission;
 
-    // Outro worker (outra réplica) com sinal recente está com ela: não roda duas vezes.
+    // Reivindicação atômica no banco: se outro worker (outro host) com sinal
+    // recente está com ela, não roda duas vezes — nem quando dois hosts recebem
+    // "Retomar" no mesmo instante.
     const staleAfter = stallMs();
-    if (mission.runnerId && mission.runnerId !== RUNNER_ID && mission.heartbeatAt && Date.now() - mission.heartbeatAt.getTime() < staleAfter) {
-      return mission;
-    }
+    const claimed = await this.store.claimMission(missionId, RUNNER_ID, staleAfter);
+    if (!claimed) return (await this.store.getMission(missionId)) ?? mission;
+    mission = claimed;
     // Tarefas "Fazendo/Em revisão" sem worker vivo são órfãs (reinício, queda): voltam para a fila.
     for (const t of await this.store.listTasks(missionId)) {
       if ((t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") && (t.claimedBy !== RUNNER_ID || !t.heartbeatAt || Date.now() - t.heartbeatAt.getTime() > staleAfter)) {
@@ -456,7 +481,6 @@ export class Orchestrator {
         await this.store.addEvent({ missionId, taskId: t.id, type: "TASK_REQUEUED", summary: `"${t.title}" estava em andamento sem worker ativo e voltou para a fila.` });
       }
     }
-    await this.store.heartbeat(missionId, RUNNER_ID);
     own();
 
     try {
@@ -491,13 +515,13 @@ export class Orchestrator {
         waitReason: null,
         resumeAt: null,
         lastError: null,
-        runnerId: RUNNER_ID,
-        heartbeatAt: new Date(),
       });
 
       for (;;) {
         mission = (await this.store.getMission(missionId))!;
         if (mission.status !== "RUNNING") return mission; // cancelada/alterada por fora
+        // Outro host assumiu a missão (este ficou sem sinal): para sem mexer em nada.
+        if (mission.runnerId !== RUNNER_ID) return mission;
 
         const violation = checkMissionGuards(mission);
         if (violation) return this.raiseGuard(mission, violation, ctx);
@@ -577,7 +601,7 @@ export class Orchestrator {
   // ------------------------------------------------------------------
 
   private async plan(mission: MissionRecord, ctx: Ctx) {
-    await this.store.updateMission(mission.id, { status: "PLANNING", stage: `${ctx.planner.name} montando o plano`, heartbeatAt: new Date(), runnerId: RUNNER_ID });
+    await this.store.updateMission(mission.id, { status: "PLANNING", stage: `${ctx.planner.name} montando o plano` });
     await this.store.addEvent({
       missionId: mission.id,
       agentId: ctx.orchestrator.id,
@@ -1593,12 +1617,12 @@ export class Orchestrator {
 
   /** Etapa atual (tela) + sinal de vida. */
   private async setStage(missionId: string, stage: string | null) {
-    await this.store.updateMission(missionId, { stage: stage ? stage.slice(0, 300) : null, heartbeatAt: new Date() }).catch(() => undefined);
+    await this.store.updateMission(missionId, { stage: stage ? stage.slice(0, 300) : null }).catch(() => undefined);
   }
 
   /** Encerra a missão: status final, motivo visível e tarefas abertas fechadas (nada fica "A fazer" para sempre). */
   private async endMission(missionId: string, status: "FAILED" | "CANCELLED", reason: string, event = true): Promise<MissionRecord> {
-    const m = await this.store.updateMission(missionId, { status, completedAt: new Date(), lastError: reason.slice(0, 1000), stage: null, runnerId: null });
+    const m = await this.store.updateMission(missionId, { status, completedAt: new Date(), lastError: reason.slice(0, 1000), stage: null, runnerId: null, queuedAt: null });
     const closed = await this.store.closeOpenTasks(missionId, reason);
     if (event) await this.store.addEvent({ missionId, type: status === "FAILED" ? "MISSION_FAILED" : "MISSION_CANCELLED", summary: reason, data: { closedTasks: closed } });
     return m;

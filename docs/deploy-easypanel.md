@@ -202,7 +202,7 @@ SECURITY_OSV_API=false
 ```
 
 ### Onde roda (serviço e volume)
-- **Padrão: dentro do serviço `app`.** O agendador sobe junto com o servidor (`src/instrumentation.ts`) e usa o mesmo volume `/data/workspaces` (a cópia temporária de cada varredura fica em `/data/workspaces/security/<id>` e é apagada no fim). Cada agenda é "travada" no banco antes de rodar, então duas réplicas nunca executam o mesmo teste.
+- **Padrão: dentro do serviço `app`.** O agendador sobe junto com o servidor (`src/instrumentation.ts`) e usa o mesmo volume `/data/workspaces` (a cópia temporária de cada varredura fica em `/data/workspaces/security/<id>` e é apagada no fim). Com várias réplicas, só uma roda o agendador por vez (trava com prazo no banco) e cada agenda também é travada antes de rodar, então duas réplicas nunca executam o mesmo teste.
 - **Opcional: serviço `worker` separado** (recomendado se você instalar as ferramentas externas, que pesam CPU/memória):
   1. **+ Service → App**, nome `worker`, mesmo repositório e mesmo `Dockerfile` (ou a imagem estendida abaixo), **sem domínio**.
   2. Mesmas variáveis do `app` (`DATABASE_URL`, provedor de IA, `GITHUB_TOKEN` se usar), com `SECURITY_SCHEDULER_ENABLED=true` e `RUN_SEED=false`.
@@ -256,7 +256,27 @@ MCP_TOOL_TIMEOUT_MS=20000
 MCP_ALLOW_HTTP=false
 ```
 
-O limite por chave fica na memória do processo: com mais de uma réplica, cada uma conta o seu. A revogação vale na hora em todas (a chave é conferida no banco a cada requisição).
+O limite por chave é contado no banco: com mais de uma réplica, vale para todas juntas (se o banco falhar, cada processo cai para o próprio limite, nunca fica sem). A revogação vale na hora em todas (a chave é conferida no banco a cada requisição).
+
+## Vários hosts (réplicas)
+
+Mais de uma réplica do `app` (ou outro serviço com a mesma imagem) divide as missões sozinha: todas usam o **mesmo `DATABASE_URL`** e pegam da fila comum. A migration `20261231100000_worker_queue` roda no start.
+
+1. **Volume comum:** monte o mesmo diretório em `/data/workspaces` em todas as réplicas (*Bind Mount* com o mesmo caminho do host, ex.: `/etc/easypanel/projects/agenthub/workspaces`; volume nomeado não é compartilhado). Sem isso, missão de código só roda no host que a criou e espera por ele na fila.
+2. **Mesma chave de cifra:** `SETTINGS_ENCRYPTION_KEY` igual em todas (senão uma réplica não lê as chaves salvas pela outra).
+3. **Nomes:** `WORKER_NAME=app-1`, `app-2`… (opcional) para reconhecer cada host em **Workers e fila**.
+4. **Capacidade:** `MISSION_WORKER_CONCURRENCY` (padrão 3) por réplica. Uma réplica só de interface usa `MISSION_WORKER_ENABLED=false`.
+5. **Nada para desligar:** watchdog, agendador de segurança e fila de reanálise rodam em uma réplica por vez (trava com prazo no banco). `SECURITY_SCHEDULER_ENABLED=false` continua valendo se você quiser tirar o agendador de uma réplica.
+
+```env
+MISSION_WORKER_ENABLED=true
+MISSION_WORKER_CONCURRENCY=3
+MISSION_QUEUE_POLL_MS=5000
+MISSION_AUTO_RECOVERIES=2
+WORKER_NAME=
+```
+
+Se uma réplica cair no meio de uma missão, depois de `MISSION_STALL_MINUTES` (padrão 3) a missão volta para a fila e outra continua de onde parou (até `MISSION_AUTO_RECOVERIES` vezes; depois pausa e espera você). Relógios diferentes entre hosts não atrapalham: os sinais de vida usam o relógio do PostgreSQL.
 
 ## Backups
 Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino S3-compatível).
@@ -282,4 +302,6 @@ Configure backups do serviço Postgres na aba **Backups** do Easypanel (destino 
 | MCP responde 403 "Host não permitido" | `APP_URL`/`NEXT_PUBLIC_APP_URL` vazio ou com outro domínio: ajuste, ou inclua o host em `MCP_ALLOWED_HOSTS` |
 | MCP responde 401 | chave ausente, digitada errada, revogada ou expirada (veja a auditoria em Acesso MCP); a chave vai em `Authorization: Bearer`, nunca na URL |
 | MCP responde 429 | passou de `MCP_RATE_LIMIT_PER_MIN` requisições por minuto nessa chave; espere o `Retry-After` |
+| Missão "Na fila" que não começa | nenhuma réplica com o worker ligado está viva, todas estão cheias, ou (missão de código) os arquivos estão só no host que a criou: veja **Workers e fila** e monte o mesmo volume em `/data/workspaces` em todas |
+| Missão "Interrompida… as retomadas automáticas já foram usadas" | o host caiu mais vezes que `MISSION_AUTO_RECOVERIES` nessa missão: confira os logs da réplica e clique em Retomar |
 | Esqueci a senha do admin | ainda não há tela de redefinição: no Console, defina outro `ADMIN_EMAIL` + `ADMIN_PASSWORD` e rode `node prisma/seed.mjs` para criar um novo administrador |

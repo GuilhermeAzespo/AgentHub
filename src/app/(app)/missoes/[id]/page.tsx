@@ -77,6 +77,11 @@ export default async function MissionDetailPage({
           </div>
           <div className="mt-2 text-xs text-slate-400">{life.detail}</div>
           <div className="mt-3 text-xs text-slate-500">Provedor: {m.provider}</div>
+          {life.host && (
+            <div className="mt-1 text-xs text-slate-500">
+              Rodando em <Link href="/configuracoes/workers" className="text-slate-300 hover:text-cyan-300">{life.host}</Link>
+            </div>
+          )}
         </Card>
         <Card>
           <div className="label">Progresso</div>

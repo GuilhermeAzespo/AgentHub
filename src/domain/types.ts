@@ -93,6 +93,10 @@ export interface MissionRecord {
   /** worker que está com a missão agora e o último sinal dele (null = ninguém) */
   runnerId: string | null;
   heartbeatAt: Date | null;
+  /** na fila entre hosts desde (null = fora da fila) */
+  queuedAt: Date | null;
+  /** retomadas automáticas em outro worker depois de queda */
+  recoveries: number;
   /** etapa atual, em linguagem simples */
   stage: string | null;
   /** último erro/motivo de parada */
