@@ -65,7 +65,7 @@ export async function securityOverview() {
       securityScans: {
         orderBy: { startedAt: "desc" },
         take: 12,
-        select: { id: true, kind: true, status: true, startedAt: true, counts: true, isSimulated: true, trigger: true, profile: true, targetSnapshot: true, reports: { orderBy: { generatedAt: "desc" }, take: 1, select: { id: true, fileName: true, generatedAt: true } } },
+        select: { id: true, kind: true, status: true, aiStatus: true, startedAt: true, counts: true, isSimulated: true, trigger: true, profile: true, targetSnapshot: true, reports: { orderBy: { generatedAt: "desc" }, take: 1, select: { id: true, fileName: true, generatedAt: true } } },
       },
     },
   });
@@ -100,7 +100,7 @@ export async function securityOverview() {
       simulated: mine.some((f) => f.isSimulated) || r.securityScans.some((s) => s.isSimulated),
       trend,
       lastScan: r.securityScans[0] ?? null,
-      schedules: r.securitySchedules,
+      schedules: r.securitySchedules.map((s) => ({ ...s, lastAiStatus: r.securityScans.find((x) => x.id === s.lastScanId)?.aiStatus ?? null })),
       targets: r.securityTargets.map((t) => ({ ...t, auth: authorizationState(t, now) })),
       company: r.company?.name ?? null,
       /** alvo atual (mesma regra do portão e das agendas) na visão única do alvo */
@@ -206,7 +206,7 @@ export async function getScanDetail(id: string) {
       repository: { select: { id: true, name: true, company: { select: { name: true } } } },
       mission: { select: { id: true, title: true } },
       target: { select: { id: true, url: true, label: true } },
-      reports: { orderBy: { generatedAt: "desc" }, take: 10, select: { id: true, fileName: true, sha256: true, sizeBytes: true, isSimulated: true, generatedBy: true, generatedAt: true } },
+      reports: { orderBy: [{ version: "desc" }, { generatedAt: "desc" }], take: 10, select: { id: true, fileName: true, sha256: true, sizeBytes: true, isSimulated: true, generatedBy: true, generatedAt: true, version: true, aiStatus: true } },
     },
   });
 }

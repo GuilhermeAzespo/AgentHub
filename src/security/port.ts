@@ -30,6 +30,11 @@ export interface GateVerdict {
   accepted: number;
   /** relatório curto para a entrega, o PR e a aprovação */
   summary: string;
+  /**
+   * Rex/Bia não concluíram: o resultado vale só pelas ferramentas e NÃO é
+   * aprovação. O merge espera a reanálise ou a decisão explícita do usuário.
+   */
+  aiPending?: string | null;
 }
 
 export interface SecurityPort {
@@ -39,7 +44,8 @@ export interface SecurityPort {
   /** achados ainda sem triagem da Bia */
   untriaged(scanId: string): Promise<GateItem[]>;
   applyTriage(p: { scanId: string; result: TriageResult | null; note?: string; biaId: string | null; owners: Record<"kai" | "otto", string | null> }): Promise<void>;
-  finishGate(scanId: string): Promise<GateVerdict>;
+  /** aiInterrupted: a missão pausou no meio do portão (cota/teto) antes do Rex/Bia terminarem */
+  finishGate(scanId: string, opts?: { aiInterrupted?: string | null }): Promise<GateVerdict>;
   /** achados que viraram tarefa de correção */
   markInFix(findingIds: string[], taskId: string): Promise<void>;
   /** situação do portão agora (aceite de risco vencido volta a bloquear) */

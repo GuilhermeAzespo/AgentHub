@@ -237,7 +237,7 @@ export default async function TargetPage({ params }: { params: Promise<{ id: str
             <ul className="divide-y divide-white/[0.05] text-sm">
               {t.scans.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
-                  <ScanStatusBadge s={s.status} />
+                  <ScanStatusBadge s={s.status} ai={s.aiStatus} />
                   <Link className="text-cyan-300 hover:underline" href={`/seguranca/varreduras/${s.id}`}>
                     {scanKindLabel(s.kind)} · {PROFILE_LABEL[s.profile as ScanProfile] ?? s.profile}
                   </Link>

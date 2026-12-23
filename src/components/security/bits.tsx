@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Avatar, Badge } from "@/components/ui";
 import { SEVERITY_LABEL, STATUS_LABEL, isBlockingSeverity, type FindingStatus, type Severity, type ToolRun } from "@/security/types";
 import { formatSP } from "@/security/schedule";
+import { scanResultLabel } from "@/security/ai-status";
 import { SCAN_KIND_LABEL, TOOL_STATUS_LABEL } from "@/security/report-labels";
 
 export const SEVERITY_TONE: Record<Severity, string> = {
@@ -38,9 +39,26 @@ export function StatusBadge({ s }: { s: FindingStatus }) {
   return <Badge tone={STATUS_TONE[s]}>{STATUS_LABEL[s]}</Badge>;
 }
 
-export function ScanStatusBadge({ s }: { s: string }) {
-  const v = SCAN_STATUS[s] ?? SCAN_STATUS.RUNNING;
-  return <Badge tone={v.tone}>{v.label}</Badge>;
+const RESULT_TONE = {
+  green: "border-emerald-400/40 text-emerald-300",
+  amber: "border-amber-400/50 bg-amber-400/10 text-amber-200",
+  rose: "border-rose-400/50 text-rose-200",
+  slate: "border-slate-400/40 text-slate-300",
+  cyan: "border-cyan-400/40 text-cyan-200",
+} as const;
+
+/**
+ * Resultado da execução. Com a análise de IA pendente nunca mostra "aprovado":
+ * vira "concluído com ressalvas" ou "bloqueado — análise de IA pendente".
+ * `ai` ausente (lista antiga sem o campo) = status cru da execução.
+ */
+export function ScanStatusBadge({ s, ai }: { s: string; ai?: string | null }) {
+  if (ai === undefined) {
+    const v = SCAN_STATUS[s] ?? SCAN_STATUS.RUNNING;
+    return <Badge tone={v.tone}>{v.label}</Badge>;
+  }
+  const r = scanResultLabel(s, ai);
+  return <Badge tone={RESULT_TONE[r.tone]}>{s === "RUNNING" ? "rodando" : r.label}</Badge>;
 }
 
 export function SimBadge() {

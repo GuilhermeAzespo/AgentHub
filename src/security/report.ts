@@ -3,6 +3,7 @@
 // SOMENTE NO SERVIDOR. Evidências já chegam mascaradas do banco.
 import type { PrismaClient, SecurityFinding } from "@prisma/client";
 import { formatSP } from "./schedule";
+import { aiNotice, readAnalysis, scanResultLabel } from "./ai-status";
 import { effectiveStatus, SEVERITY_LABEL, SEVERITY_RANK, STATUS_LABEL, type ToolRun } from "./types";
 
 import { SCAN_KIND_LABEL, TOOL_STATUS_LABEL } from "./report-labels";
@@ -25,7 +26,9 @@ export async function scanReportMarkdown(db: PrismaClient, scanId: string): Prom
   if (scan.isSimulated) lines.push("> **SIMULAÇÃO.** Ferramentas e respostas do Rex/Bia simuladas (MockProvider). Nada aqui vem de um teste real.", "");
   lines.push(`- **Tipo:** ${SCAN_KIND_LABEL[scan.kind] ?? scan.kind} (${scan.trigger})${scan.round > 1 ? ` · rodada ${scan.round}` : ""}`);
   if (scan.mission) lines.push(`- **Missão:** ${scan.mission.title}`);
-  lines.push(`- **Resultado:** ${scan.status === "PASSED" ? "aprovado" : scan.status === "BLOCKED" ? "BLOQUEADO (crítico/alto aberto)" : scan.status === "ERROR" ? "erro" : "em andamento"}`);
+  const notice = aiNotice(readAnalysis(scan.aiAnalysis), scan.aiStatus, formatSP);
+  if (notice) lines.push(`> **${scan.aiStatus === "pending" ? "Análise de IA pendente" : "Sem análise de IA"}.** ${notice}`, "");
+  lines.push(`- **Resultado:** ${scan.status === "BLOCKED" && !notice ? "BLOQUEADO (crítico/alto aberto)" : scanResultLabel(scan.status, scan.aiStatus).label}`);
   lines.push(`- **Início:** ${formatSP(scan.startedAt)} (America/Sao_Paulo) · **Duração:** ${Math.round(scan.durationMs / 1000)} s`);
   lines.push(`- **Escopo testado:** ${scan.scope || "—"}`);
   lines.push("");

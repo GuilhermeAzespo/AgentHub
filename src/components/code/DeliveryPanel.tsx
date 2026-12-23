@@ -146,7 +146,7 @@ function SecurityTab({ d, s }: { d: D; s: Awaited<ReturnType<typeof deliverySecu
         </div>
         {last && (
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            Última execução: <ScanStatusBadge s={last.status} />
+            Última execução: <ScanStatusBadge s={last.status} ai={last.aiStatus} />
             <Link className="text-cyan-300 hover:underline" href={`/seguranca/varreduras/${last.id}`}>
               {scanKindLabel(last.kind)}
               {last.round > 1 ? ` (rodada ${last.round})` : ""} · {dateTime(last.startedAt)}
@@ -194,7 +194,7 @@ function SecurityTab({ d, s }: { d: D; s: Awaited<ReturnType<typeof deliverySecu
             {s.scans.map((x) => (
               <li key={x.id}>
                 <Link href={`/seguranca/varreduras/${x.id}`} className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/[0.03]">
-                  <ScanStatusBadge s={x.status} />
+                  <ScanStatusBadge s={x.status} ai={x.aiStatus} />
                   <span className="text-slate-200">
                     {scanKindLabel(x.kind)}
                     {x.round > 1 ? ` · rodada ${x.round}` : ""}

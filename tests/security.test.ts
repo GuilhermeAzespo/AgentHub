@@ -200,6 +200,8 @@ class MemSecurity implements SecurityPort {
   rounds = new Map<string, number>();
   scans: { id: string; missionId: string; round: number }[] = [];
   vulnerable = true;
+  /** simula "Rex/Bia não concluíram" (cota/erro do provedor) */
+  aiPending: string | null = null;
   constructor(private code: FakeCode) {}
   async startGate(p: { missionId: string }): Promise<GateStart | null> {
     const round = (this.rounds.get(p.missionId) ?? 0) + 1;
@@ -245,7 +247,7 @@ class MemSecurity implements SecurityPort {
   }
   verdict(): GateVerdict {
     const blocking = this.findings.filter((f) => isBlocking(f));
-    return { scanId: this.scans.at(-1)?.id ?? null, blocking, scheduled: [], fixed: this.findings.filter((f) => f.status === "FIXED").length, falsePositives: 0, accepted: 0, summary: blocking.length ? "bloqueado" : "ok" };
+    return { scanId: this.scans.at(-1)?.id ?? null, blocking, scheduled: [], fixed: this.findings.filter((f) => f.status === "FIXED").length, falsePositives: 0, accepted: 0, summary: blocking.length ? "bloqueado" : "ok", aiPending: this.aiPending };
   }
   async finishGate() {
     return this.verdict();
@@ -323,6 +325,18 @@ describe("portão de segurança no orquestrador", () => {
     const d = await orch.decideApproval(ap.id, "APPROVED", undefined, "dono@x.com", { action: "merge" });
     expect(d.mission.status).toBe("COMPLETED");
     expect(code.merged).toBe(1);
+  });
+
+  it("sem a análise de IA o merge não passa (nem sem crítico/alto); depois da reanálise passa", async () => {
+    const { store, code, sec, orch, m } = await setup();
+    await orch.runMission(m.id);
+    const ap = (await store.listApprovals({ missionId: m.id, status: "PENDING" })).find((a) => a.kind === "MERGE")!;
+    sec.aiPending = "Análise de IA pendente: o Rex (Red Team) não rodou (sem cota gratuita nos provedores).";
+    await expect(orch.decideApproval(ap.id, "APPROVED", undefined, "dono@x.com", { action: "merge" })).rejects.toThrow(/análise de IA pendente/i);
+    expect(code.merged).toBe(0);
+    sec.aiPending = null; // reanálise concluída (ou decisão "só determinístico" registrada)
+    const d = await orch.decideApproval(ap.id, "APPROVED", undefined, "dono@x.com", { action: "merge" });
+    expect(d.mission.status).toBe("COMPLETED");
   });
 
   it("Rex simulado: reteste reproduz enquanto o código continua vulnerável", () => {

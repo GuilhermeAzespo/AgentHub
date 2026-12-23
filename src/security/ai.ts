@@ -3,7 +3,7 @@
 // confiável: os prompts deixam isso explícito (defesa contra prompt injection).
 import { z } from "zod";
 import { extractJson } from "@/orchestrator/prompts";
-import { DEFAULT_DUE_DAYS, ownerFor, SEVERITY_LABEL, type Severity } from "./types";
+import { DEFAULT_DUE_DAYS, maskSecrets, ownerFor, SEVERITY_LABEL, type Severity } from "./types";
 
 const SEV = z.enum(["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]);
 const sevLoose = z
@@ -40,7 +40,9 @@ export function redTeamPrompt(p: {
   target: string | null;
   deep?: boolean;
 }): string {
-  const patch = p.patch.length > 50_000 ? p.patch.slice(0, 50_000) + "\n… (diff truncado)" : p.patch;
+  // Nada de segredo cru para o modelo (gratuito ou não): diff e relatórios vão mascarados.
+  const masked = maskSecrets(p.patch);
+  const patch = masked.length > 50_000 ? masked.slice(0, 50_000) + "\n… (diff truncado)" : masked;
   return [
     `Você é o Rex (Red Team). ${p.deep ? "Exercício mensal mais profundo" : "Portão de segurança da entrega"}: "${p.missionTitle}".`,
     p.objective ? `Objetivo do código: ${p.objective}` : "",
@@ -50,10 +52,10 @@ export function redTeamPrompt(p: {
     "Verifique: autenticação e sessão; autorização e IDOR; injeção (SQL, comando, template); XSS; CSRF; SSRF; upload; path traversal; rate limit e força bruta; headers de segurança; exposição de dados em API/logs; e prompt injection em arquivos/issues/páginas lidos por agentes (vazar segredo, sair do workspace, agir sem aprovação).",
     `Arquivos (${p.files.length}): ${p.files.slice(0, 200).join(", ")}`,
     "Achados das ferramentas automáticas (já registrados; não repita, a menos que consiga provar impacto maior):",
-    p.toolReport || "(nenhum)",
+    maskSecrets(p.toolReport).slice(0, 12_000) || "(nenhum)",
     p.retest.length
       ? "RETESTE — tente de novo a MESMA exploração destes achados corrigidos e diga se ainda reproduz:\n" +
-        p.retest.map((r) => `- id=${r.id} [${r.severity}] ${r.title} @ ${r.location} — ${r.evidence}`).join("\n")
+        p.retest.map((r) => `- id=${r.id} [${r.severity}] ${r.title} @ ${r.location} — ${maskSecrets(r.evidence).slice(0, 240)}`).join("\n")
       : "",
     "Diff:",
     patch,
@@ -94,7 +96,8 @@ export function triagePrompt(p: { scope: string; items: GateItem[]; deep?: boole
     "Para cada achado: confirme ou descarte como falso positivo (sempre com justificativa), ajuste a severidade (CRITICAL, HIGH, MEDIUM, LOW, INFO; use CVSS/CWE quando fizer sentido), defina a correção/hardening específica, o responsável (kai = código, otto = infraestrutura/container/dependências), o prazo em dias e o critério de reteste (o que precisa ser verdade para o achado ser fechado). Achados duplicados: marque o repetido como false_positive com a justificativa \"duplicado de <id>\".",
     "Regra do portão: crítico/alto confirmado bloqueia a entrega até correção + reteste; médio/baixo segue com tarefa agendada.",
     "Achados:",
-    p.items.map((i) => `- id=${i.id} [${i.severity}] (${i.tool}) ${i.title} @ ${i.location}${i.cwe ? ` ${i.cwe}` : ""}\n  evidência: ${i.evidence}\n  ${i.description}`).join("\n"),
+    // Triagem consolidada (uma chamada para todos os achados), evidência mascarada e curta.
+    p.items.map((i) => `- id=${i.id} [${i.severity}] (${i.tool}) ${i.title} @ ${i.location}${i.cwe ? ` ${i.cwe}` : ""}\n  evidência: ${maskSecrets(i.evidence).slice(0, 240)}\n  ${maskSecrets(i.description).slice(0, 400)}`).join("\n"),
     'Responda APENAS com JSON: {"summary": string (seu parecer), "decisions": [{"id": string, "verdict": "confirmed"|"false_positive", "severity": "CRITICAL|HIGH|MEDIUM|LOW|INFO", "cwe": string|null, "justification": string, "recommendation": string, "owner": "kai"|"otto", "dueDays": number, "retest": string}]}',
   ].join("\n\n");
 }

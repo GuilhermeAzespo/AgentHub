@@ -3,6 +3,7 @@
 // chegam mascaradas do banco e são mascaradas de novo aqui. SOMENTE NO SERVIDOR.
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { defaultRetest } from "./ai";
+import { aiNotice, readAnalysis, scanResultLabel, type DeterministicPlan } from "./ai-status";
 import { SCAN_KIND_LABEL, TOOL_STATUS_LABEL } from "./report-labels";
 import { describeSchedule, FREQUENCY_LABEL, formatSP, type Frequency } from "./schedule";
 import { phasesOf, type ScanPhase } from "./phases";
@@ -70,6 +71,13 @@ export interface ReportData {
   phases: ScanPhase[];
   tools: ToolRun[];
   requestedBy: string | null;
+  /** versão deste PDF para a execução (as anteriores ficam no histórico) */
+  version: number;
+  aiStatus: string;
+  /** aviso da capa e do resumo quando o Rex/Bia não rodaram */
+  aiNotice: string | null;
+  /** triagem determinística (sem IA), quando aplicada */
+  deterministicPlan: DeterministicPlan | null;
 }
 
 const clip = (s: string | null | undefined, n: number) => {
@@ -87,7 +95,7 @@ function fpOrigin(f: { triageNote: string | null; suppression: { decidedBy: stri
   return "regra de contexto da Bia, reavaliada a cada checagem";
 }
 
-export async function buildReportData(db: PrismaClient, scanId: string): Promise<ReportData> {
+export async function buildReportData(db: PrismaClient, scanId: string, opts: { version?: number } = {}): Promise<ReportData> {
   const scan = await db.securityScan.findUniqueOrThrow({
     where: { id: scanId },
     include: { repository: { include: { company: true, securitySchedules: { include: { target: true } } } }, mission: true, target: true },
@@ -173,9 +181,14 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
   const score = securityScore(activeCounts);
 
   const st = scan.status;
-  const statusTitle = { BLOCKED: "BLOQUEADO PARA ENTREGA", PASSED: "LIBERADO", STOPPED: "EXECUÇÃO INTERROMPIDA", ERROR: "EXECUÇÃO COM ERRO", RUNNING: "EM ANDAMENTO" }[st];
+  const analysis = readAnalysis(scan.aiAnalysis);
+  const result = scanResultLabel(st, scan.aiStatus);
+  const notice = aiNotice(analysis, scan.aiStatus, formatSP);
+  const statusTitle = result.title;
   const statusText =
-    st === "BLOCKED"
+    st === "PASSED" && (scan.aiStatus === "pending" || scan.aiStatus === "deterministic")
+      ? `Nenhum achado crítico ou alto nas ferramentas automáticas, mas a análise de IA (Rex/Bia) ${scan.aiStatus === "pending" ? "está pendente" : "não foi feita por decisão do usuário"}: este resultado não é uma aprovação.`
+      : st === "BLOCKED"
       ? `${blocking.length} achado(s) crítico(s)/alto(s) precisam ser corrigidos e retestados antes de qualquer merge, entrega ou deploy.`
       : st === "PASSED"
         ? "Nenhum achado crítico ou alto aberto. Médias e baixas seguem no plano de 30 dias, com responsável e prazo."
@@ -246,6 +259,7 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
     summary.push("Nenhuma vulnerabilidade ficou aberta nesta checagem. Ausência de achado não é garantia absoluta: é o retrato desta checagem, nesta data e neste escopo.");
   }
   if (!dynamicTested) summary.push(`**Atenção: checagem só de código/repositório.** Nenhum teste dinâmico foi feito no site (DNS, TLS, headers, superfície exposta): ${codeOnlyReason}.`);
+  if (notice) summary.unshift(`**${scan.aiStatus === "pending" ? "Análise de IA pendente" : "Sem análise de IA"}.** ${notice}`);
   if (st === "STOPPED") summary.push(`**Execução interrompida${scan.stoppedBy ? ` por ${scan.stoppedBy}` : ""}.** O que rodou até a parada está registrado; nenhum achado foi dado como corrigido com base nela.`);
   if (st === "ERROR") summary.push("**A execução falhou antes de terminar.** Veja o histórico no apêndice e rode de novo.");
   if (fpList.length) summary.push(`${fpList.length} ocorrência(s) foram registradas como falso positivo justificado e não entram na contagem (lista e motivo na conclusão).`);
@@ -289,6 +303,8 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
   for (const p of phases) if (["skipped", "stopped", "error"].includes(p.status)) limitations.push(`${p.label}: ${p.status === "skipped" ? "não rodou" : p.status === "stopped" ? "interrompida" : "erro"}${p.note ? ` (${p.note})` : ""}.`);
   for (const t of tools) if (["unavailable", "skipped", "error"].includes(t.status)) limitations.push(`${t.name}: ${TOOL_STATUS_LABEL[t.status] ?? t.status}${t.note ? ` (${t.note})` : ""}.`);
   if (!dynamicTested) limitations.push(`Teste dinâmico não feito: ${codeOnlyReason}.`);
+  if (analysis.rex.status === "pending") limitations.push(`Rex (Red Team) não rodou${analysis.rex.note ? `: ${clip(analysis.rex.note, 200)}` : ""}.`);
+  if (analysis.bia.status === "pending") limitations.push(`Triagem da Bia não feita${analysis.bia.note ? `: ${clip(analysis.bia.note, 200)}` : ""}; aplicada a triagem determinística (severidade da regra, dono e prazo padrão).`);
   if (hasTarget && !(snap?.allowedTests ?? []).includes("authenticated")) limitations.push("Área autenticada não testada (teste autenticado não liberado no escopo do alvo).");
   if (hasTarget && !(snap?.allowedTests ?? []).includes("ports")) limitations.push("Portas além da porta do alvo não foram checadas (checagem de portas não liberada).");
   limitations.push("Testes ativos com payload de ataque (injeção, força bruta, negação de serviço) não fazem parte desta versão: só leitura e verificação de configuração.");
@@ -308,9 +324,13 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
 
   const blockLine = blocking.length
     ? `Bloqueado. O sistema só volta a entregar depois que ${blocking.length === 1 ? "o achado crítico/alto for corrigido e retestado" : `os ${blocking.length} achados críticos/altos forem corrigidos e retestados`}, com evidência registrada.`
-    : st === "PASSED"
-      ? "Liberado. Não há achado crítico ou alto aberto; médias e baixas seguem o plano de 30 dias, com responsáveis e prazos."
-      : "Sem liberação: a checagem não terminou, então não serve de base para entregar.";
+    : st === "PASSED" && scan.aiStatus === "pending"
+      ? "Concluído com ressalvas, sem liberação: as ferramentas não acharam crítico/alto, mas a análise do Rex/Bia está pendente. Um novo PDF sai quando a análise for refeita."
+      : st === "PASSED" && scan.aiStatus === "deterministic"
+        ? "Concluído só com a análise determinística, por decisão registrada do usuário. Sem crítico/alto nas ferramentas; o Rex e a Bia não analisaram esta execução."
+        : st === "PASSED"
+          ? "Liberado. Não há achado crítico ou alto aberto; médias e baixas seguem o plano de 30 dias, com responsáveis e prazos."
+          : "Sem liberação: a checagem não terminou, então não serve de base para entregar.";
   const verdict = `${blockLine}${scan.verdict ? `\n\n${clip(scan.verdict.replace(/^\[SIMULADO\]\s*/, ""), 1500)}` : ""}`;
 
   // Reconciliação: explica por que o número de linhas não é o número de detecções brutas.
@@ -326,7 +346,7 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
 
   // data no horário de Brasília (en-CA dá AAAA-MM-DD)
   const date = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(scan.finishedAt ?? scan.startedAt);
-  const fileName = `relatorio-seguranca-${slugify(company ?? "empresa")}-${slugify(targetName ?? repo?.name ?? "projeto")}-${date}${scan.isSimulated ? "-simulacao" : ""}.pdf`;
+  const fileName = `relatorio-seguranca-${slugify(company ?? "empresa")}-${slugify(targetName ?? repo?.name ?? "projeto")}-${date}${scan.isSimulated ? "-simulacao" : ""}${(opts.version ?? 1) > 1 ? `-v${opts.version}` : ""}.pdf`;
 
   return {
     scanId: scan.id,
@@ -366,5 +386,9 @@ export async function buildReportData(db: PrismaClient, scanId: string): Promise
     phases,
     tools,
     requestedBy: scan.requestedBy,
+    version: opts.version ?? 1,
+    aiStatus: scan.aiStatus,
+    aiNotice: notice,
+    deterministicPlan: analysis.plan,
   };
 }

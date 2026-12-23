@@ -227,7 +227,7 @@ export class SecurityTargets {
         resolutions: { orderBy: { at: "desc" }, take: 30 },
         audits: { orderBy: { at: "desc" }, take: 60 },
         schedules: true,
-        scans: { orderBy: { startedAt: "desc" }, take: 10, select: { id: true, kind: true, profile: true, status: true, startedAt: true, isSimulated: true } },
+        scans: { orderBy: { startedAt: "desc" }, take: 10, select: { id: true, kind: true, profile: true, status: true, aiStatus: true, startedAt: true, isSimulated: true } },
       },
     });
   }

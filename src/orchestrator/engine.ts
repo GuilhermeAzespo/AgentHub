@@ -364,6 +364,11 @@ export class Orchestrator {
       if (this.security) {
         // Regra do portão: crítico/alto aberto (ou aceite de risco vencido) bloqueia o merge.
         const gate = await this.security.gateStatus(missionId);
+        if (!gate.blocking.length && gate.aiPending) {
+          throw new Error(
+            `Portão de segurança: ${gate.aiPending} Abra a execução em Segurança para tentar a análise de novo ou decidir seguir só com a análise determinística (a decisão fica registrada).`,
+          );
+        }
         if (gate.blocking.length) {
           throw new Error(
             `Portão de segurança: ${gate.blocking.length} achado(s) crítico/alto aberto(s) (${gate.blocking
@@ -1138,10 +1143,12 @@ export class Orchestrator {
       await this.store.addEvent({
         missionId: mission.id,
         agentId: reporter.id,
-        type: verdict.blocking.length ? "SECURITY_GATE_BLOCKED" : "SECURITY_GATE_PASSED",
+        type: verdict.blocking.length ? "SECURITY_GATE_BLOCKED" : verdict.aiPending ? "SECURITY_GATE_AI_PENDING" : "SECURITY_GATE_PASSED",
         summary: verdict.blocking.length
-          ? `Portão de segurança: ${verdict.blocking.length} achado(s) crítico/alto aberto(s) (${verdict.blocking.map((b) => `${SEVERITY_LABEL[b.severity]}: ${b.title}`).slice(0, 3).join("; ")}).`
-          : `Portão de segurança aprovado (rodada ${start.round}).`,
+          ? `Portão de segurança: ${verdict.blocking.length} achado(s) crítico/alto aberto(s) (${verdict.blocking.map((b) => `${SEVERITY_LABEL[b.severity]}: ${b.title}`).slice(0, 3).join("; ")})${verdict.aiPending ? "; análise de IA pendente" : ""}.`
+          : verdict.aiPending
+            ? `Portão de segurança concluído com ressalvas (rodada ${start.round}): análise de IA pendente. Não é aprovação; o merge espera a reanálise ou a sua decisão.`
+            : `Portão de segurança aprovado (rodada ${start.round}).`,
       });
 
       if (!verdict.blocking.length || !start.autoFix) return verdict;
@@ -1173,7 +1180,7 @@ export class Orchestrator {
       return "fixing";
     } catch (e) {
       // Pausa no meio do portão (cota/teto): fecha a varredura aberta; a próxima rodada refaz.
-      if (openScanId) await sec.finishGate(openScanId).catch(() => undefined);
+      if (openScanId) await sec.finishGate(openScanId, { aiInterrupted: `a missão pausou no meio do portão: ${(e as Error).message}`.slice(0, 300) }).catch(() => undefined);
       throw e;
     } finally {
       for (const a of team) await this.store.setAgentStatus(a.id, "ONLINE");

@@ -57,6 +57,11 @@ SETTINGS_ENCRYPTION_KEY=
 # Pago: desligado
 ALLOW_PAID_MODELS=false
 PAID_BUDGET_USD_PER_MISSION=0
+# Cota gratuita: teto diário estimado e % reservada para segurança e aprovações (opcionais)
+LLM_GEMINI_DAILY_CALLS=250
+LLM_GROQ_DAILY_CALLS=1000
+LLM_OPENROUTER_DAILY_CALLS=50
+LLM_FREE_RESERVE_PCT=30
 RUN_SEED=true
 ADMIN_EMAIL=voce@suaempresa.com
 ADMIN_PASSWORD=uma-senha-forte-com-10+caracteres

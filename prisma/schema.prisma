@@ -836,6 +836,12 @@ model SecurityScan {
   profile        String             @default("")
   /// fotografia do alvo no momento da execução (empresa, URL, IPs, autorização, escopo, limites)
   targetSnapshot Json?
+  /// análise de IA (Rex/Bia): "" (antiga) | done | pending | deterministic | superseded
+  aiStatus       String             @default("")
+  /// estado detalhado da análise de IA: Rex, Bia, causa, tentativas, decisão, plano determinístico
+  aiAnalysis     Json               @default("{}")
+  /// próxima tentativa automática da análise de IA (fila de reanálise)
+  aiNextRetryAt  DateTime?
   /// fase atual (dns | tls_headers | surface | auth | ports | code | red_team | triage | report)
   phase          String?
   /// [{key, label, status: pending|running|done|skipped|error|stopped, note, startedAt, finishedAt}]
@@ -848,6 +854,7 @@ model SecurityScan {
 
   @@index([repositoryId, startedAt])
   @@index([workspaceId, startedAt])
+  @@index([aiStatus, aiNextRetryAt])
 }
 
 /// Achado de segurança. Evidência sempre mascarada (nunca o segredo real).
@@ -1097,6 +1104,10 @@ model SecurityReport {
   isSimulated Boolean      @default(false)
   generatedBy String
   generatedAt DateTime     @default(now())
+  /// versão do relatório desta execução (1, 2, ...); as antigas ficam no histórico
+  version     Int          @default(1)
+  /// estado da análise de IA quando o PDF foi gerado
+  aiStatus    String       @default("")
 
   @@index([scanId, generatedAt])
 }

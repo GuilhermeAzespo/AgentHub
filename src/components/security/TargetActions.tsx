@@ -835,6 +835,79 @@ export function StopScan({ id }: { id: string }) {
   );
 }
 
+/**
+ * Análise de IA pendente: tentar agora, aguardar o reset, seguir só com o
+ * determinístico ou registrar o pedido de modelo pago (que NÃO liga o pago).
+ */
+export function AiAnalysisActions({ id, status, allFreeOut }: { id: string; status: string; allFreeOut: boolean }) {
+  const a = useAction();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<null | "deterministic" | "paid">(null);
+  const [note, setNote] = useState("");
+  const act = (action: "retry" | "wait" | "deterministic" | "paid") =>
+    a.run(() => send(`/api/security/scans/${id}/ai`, "POST", { action, note: note.trim() || undefined })).then((r) => {
+      if (r) setMsg((r as { message?: string }).message ?? "Feito.");
+      setConfirm(null);
+    });
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-primary" disabled={a.busy} onClick={() => void act("retry")}>
+          {a.busy ? "Tentando…" : "Tentar novamente agora"}
+        </button>
+        {status === "pending" && (
+          <>
+            <button className="btn-ghost" disabled={a.busy} onClick={() => void act("wait")}>
+              Aguardar o reset da cota
+            </button>
+            <button className="btn-ghost" disabled={a.busy} onClick={() => setConfirm("deterministic")}>
+              Seguir só com o determinístico
+            </button>
+            {allFreeOut && (
+              <button className="btn-ghost" disabled={a.busy} onClick={() => setConfirm("paid")}>
+                Quero decidir sobre modelo pago
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {msg && <p className="text-xs text-emerald-300">{msg}</p>}
+      {a.error && <p className="text-xs text-rose-300">{a.error}</p>}
+      <Dialog
+        open={confirm !== null}
+        onClose={() => setConfirm(null)}
+        title={confirm === "paid" ? "Pedir modelo pago para esta análise?" : "Seguir sem a análise de IA?"}
+        footer={
+          <>
+            <button className="btn-ghost" onClick={() => setConfirm(null)}>
+              Cancelar
+            </button>
+            <button className="btn-primary" disabled={a.busy} onClick={() => confirm && void act(confirm)}>
+              {confirm === "paid" ? "Registrar o pedido" : "Registrar a decisão"}
+            </button>
+          </>
+        }
+      >
+        {confirm === "paid" ? (
+          <p className="text-sm text-slate-300">
+            O modelo pago continua <strong>desligado</strong> (ALLOW_PAID_MODELS=false, orçamento zero). Registrar o pedido não gasta nada nem liga o pago: só deixa a sua decisão
+            gravada. Para usar, o administrador liga ALLOW_PAID_MODELS no servidor, define o orçamento por missão e aprova a primeira ativação em Provedores de IA.
+          </p>
+        ) : (
+          <p className="text-sm text-slate-300">
+            A execução fica como <strong>concluída só com a análise determinística</strong> (nunca como aprovada), com a sua decisão registrada no histórico e no PDF. Crítico/alto
+            das ferramentas continua bloqueando. Você ainda pode usar “Tentar novamente agora” depois.
+          </p>
+        )}
+        <label className="mt-3 block text-xs text-slate-400">
+          Observação (opcional)
+          <textarea className="input mt-1" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+      </Dialog>
+    </div>
+  );
+}
+
 export function RegenerateReport({ id }: { id: string }) {
   const a = useAction();
   const [ok, setOk] = useState(false);

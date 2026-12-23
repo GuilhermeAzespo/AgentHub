@@ -7,6 +7,7 @@ import { currentLlmConfig, resolveProfile } from "@/providers/settings";
 import { providerStatus } from "@/providers";
 import { providerDiagnostic } from "@/providers/diagnosis-view";
 import { ensureLlmSettings, keySources } from "@/lib/llm-server";
+import { quotaUsageToday } from "@/lib/llm-jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -17,11 +18,12 @@ export default async function ProvidersPage() {
   const r = resolveProfile(cfg);
   const status = providerStatus();
   const since = new Date(Date.now() - 24 * 3600_000);
-  const [sources, health, agents, recent] = await Promise.all([
+  const [sources, health, agents, recent, today] = await Promise.all([
     keySources(),
     prisma.providerHealth.findMany(),
     prisma.agent.findMany({ orderBy: { order: "asc" }, select: { slug: true, name: true, role: true } }),
     prisma.llmCall.groupBy({ by: ["provider", "status", "errorKind", "errorCause"], where: { createdAt: { gte: since }, purpose: { not: "benchmark" } }, _count: { _all: true }, _sum: { inputTokens: true, outputTokens: true } }),
+    quotaUsageToday(),
   ]);
 
   const data: PanelData = {
@@ -60,6 +62,15 @@ export default async function ProvidersPage() {
         models: cfg.models[id],
         defaults: def.defaults,
         rate: cfg.rates[id],
+        budget:
+          def.kind === "free" && cfg.dailyCalls[id] > 0
+            ? {
+                limit: cfg.dailyCalls[id],
+                reservePct: cfg.reservePct,
+                generalCap: Math.floor(cfg.dailyCalls[id] * (1 - cfg.reservePct / 100)),
+                byClass: today[id] ?? { security: 0, approval: 0, general: 0 },
+              }
+            : null,
         diagnostic: providerDiagnostic(
           h ?? null,
           rows.map((x) => ({ status: x.status, errorCause: x.errorCause, errorKind: x.errorKind, count: x._count._all, inputTokens: x._sum.inputTokens ?? 0, outputTokens: x._sum.outputTokens ?? 0 })),

@@ -16,6 +16,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (format === "report.pdf") {
     const scan = await prisma.securityScan.findUnique({ where: { id }, select: { status: true } });
     if (!scan) return NextResponse.json({ error: "Execução não encontrada" }, { status: 404 });
+    // ?v=N: versão específica do histórico (as antigas nunca são apagadas).
+    const vParam = Number(new URL(req.url).searchParams.get("v"));
+    if (Number.isInteger(vParam) && vParam > 0) {
+      const old = await prisma.securityReport.findFirst({ where: { scanId: id, version: vParam }, orderBy: { generatedAt: "desc" } });
+      if (!old) return NextResponse.json({ error: "Versão do relatório não encontrada" }, { status: 404 });
+      return new NextResponse(new Uint8Array(old.content), {
+        headers: { ...headers, "Content-Type": "application/pdf", "Content-Length": String(old.sizeBytes), "Content-Disposition": `attachment; filename="${old.fileName}"`, "X-Report-SHA256": old.sha256 },
+      });
+    }
     let r = await latestScanReport(prisma, id);
     if (!r) {
       if (scan.status === "RUNNING") return NextResponse.json({ error: "A execução ainda está rodando: o PDF sai automaticamente ao final." }, { status: 409 });

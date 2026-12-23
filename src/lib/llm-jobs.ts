@@ -10,6 +10,7 @@ import { currentLlmConfig, resolveProfile } from "@/providers/settings";
 import { ProviderCallError } from "@/providers/types";
 import { ensureLlmSettings, healthData, prismaCallLogger } from "@/lib/llm-server";
 import { CONFIG_CAUSES, estimateRetry } from "@/providers/diagnosis";
+import { quotaDayStart, workClassOf, type WorkClass } from "@/providers/budget";
 import type { HealthPatch } from "@/providers/router";
 
 export interface ConnectionResult {
@@ -182,6 +183,21 @@ export function rehydrateBreakers(
   return n;
 }
 
+/** Chamadas reais (sem cache) do dia de cota de cada provedor gratuito, por tipo de trabalho. */
+export async function quotaUsageToday(now = Date.now()): Promise<Record<string, Record<WorkClass, number>>> {
+  const free = ALL_PROVIDERS.filter((id) => PROVIDERS[id].kind === "free");
+  // Cada provedor tem o próprio dia de cota (Gemini vira à meia-noite do Pacífico).
+  const out: Record<string, Record<WorkClass, number>> = {};
+  for (const id of free) out[id] = { security: 0, approval: 0, general: 0 };
+  const exact = await Promise.all(
+    free.map((id) => prisma.llmCall.groupBy({ by: ["purpose"], where: { provider: id, createdAt: { gte: new Date(quotaDayStart(id, now)) }, cached: false, status: { in: ["SUCCESS", "ERROR"] } }, _count: { _all: true } })),
+  );
+  free.forEach((id, i) => {
+    for (const r of exact[i]) out[id][workClassOf(r.purpose)] += r._count._all;
+  });
+  return out;
+}
+
 const g = globalThis as unknown as { __agenthubLlmJobs?: NodeJS.Timeout };
 
 export function startLlmJobs() {
@@ -198,10 +214,20 @@ export function startLlmJobs() {
     } catch (e) {
       console.error("[ia] reidratar breakers:", (e as Error).message);
     }
+    try {
+      const usage = await quotaUsageToday();
+      for (const [id, byClass] of Object.entries(usage)) sharedRegistry().ledger.seed(id, byClass);
+    } catch (e) {
+      console.error("[ia] reidratar consumo do dia:", (e as Error).message);
+    }
     for (const id of ALL_PROVIDERS) if (cfg.keys[id] && (PROVIDERS[id].kind === "free" || cfg.allowPaid)) await validateModels(id).catch(() => null);
   })();
   g.__agenthubLlmJobs = setInterval(() => {
     void ensureLlmSettings().then(() => resumeQuotaWaits()).catch((e) => console.error("[ia] retomada por cota:", (e as Error).message));
+    // Fila de reanálise do Rex/Bia (execuções de segurança que fecharam sem IA).
+    void import("@/security/ai-retry")
+      .then((m) => m.resumeAiRetries())
+      .catch((e) => console.error("[seguranca] fila de reanálise:", (e as Error).message));
   }, 30_000);
   g.__agenthubLlmJobs.unref?.();
 }

@@ -41,6 +41,10 @@ export function sampleReport(over: Partial<ReportData> = {}): ReportData {
     finding(15, "INFO", { title: "Servidor expõe versão" }),
   ];
   return {
+    version: 1,
+    aiStatus: "done",
+    aiNotice: null,
+    deterministicPlan: null,
     scanId: "scan_teste",
     simulated: true,
     generatedAt: new Date("2026-12-22T21:28:00Z"),

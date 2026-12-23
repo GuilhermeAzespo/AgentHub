@@ -2,6 +2,7 @@
 // circuit breaker temporário, cache de respostas idênticas e corte de contexto.
 // Estado em globalThis: todas as rotas/missões do processo compartilham a mesma fila.
 import { createHash } from "node:crypto";
+import { QuotaLedger } from "./budget";
 
 type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
@@ -109,6 +110,8 @@ export class ProviderRegistry {
   private gates = new Map<string, RateGate>();
   readonly breakers = new Map<string, BreakerState>();
   readonly cache = new ResponseCache();
+  /** chamadas do dia por provedor e tipo de trabalho (reserva da cota gratuita) */
+  readonly ledger = new QuotaLedger();
 
   constructor(
     readonly now: () => number = Date.now,

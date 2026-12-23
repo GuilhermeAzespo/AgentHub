@@ -219,7 +219,7 @@ export async function listDeliveries() {
       pullRequest: { select: { status: true, number: true, url: true, checksStatus: true, unavailableReason: true } },
       testRuns: { orderBy: [{ round: "desc" }, { createdAt: "asc" }], take: 12, select: { round: true, status: true } },
       reviews: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true } },
-      securityScans: { where: { trigger: "entrega" }, orderBy: { startedAt: "desc" }, take: 1, select: { status: true } },
+      securityScans: { where: { trigger: "entrega" }, orderBy: { startedAt: "desc" }, take: 1, select: { status: true, aiStatus: true } },
       _count: { select: { changes: true, commits: true } },
     },
   });
@@ -240,7 +240,7 @@ type DeliveryRow = {
   pullRequest: { status: string; url: string | null; unavailableReason: string | null } | null;
   testRuns: { round: number; status: string }[];
   reviews: { verdict: string }[];
-  securityScans: { status: string }[];
+  securityScans: { status: string; aiStatus: string }[];
   _count: { changes: number; commits: number };
   repository: { commands: string[] };
 };
@@ -265,7 +265,8 @@ export function withDeliveryState<T extends DeliveryRow>(d: T, now = new Date())
     tests: d.testRuns.filter((t) => t.round === round),
     testsUnavailable: d.repository.commands.length === 0 ? "nenhum comando de teste/build cadastrado no projeto" : null,
     reviewApproved: d.reviews[0] ? d.reviews[0].verdict === "APPROVED" : null,
-    security: scan === "PASSED" ? "passed" : scan === "BLOCKED" ? "blocked" : scan ? "pending" : d._count.changes > 0 ? "pending" : null,
+    // Análise de IA pendente nunca conta como "passou" (só aprovação completa ou decisão registrada do usuário).
+    security: scan === "PASSED" && d.securityScans[0]?.aiStatus !== "pending" ? "passed" : scan === "BLOCKED" ? "blocked" : scan ? "pending" : d._count.changes > 0 ? "pending" : null,
     pr: d.pullRequest && d.pullRequest.status !== "UNAVAILABLE" ? { status: d.pullRequest.status, url: d.pullRequest.url } : null,
     prUnavailable: d.pullRequest?.status === "UNAVAILABLE" ? d.pullRequest.unavailableReason ?? "GitHub indisponível" : null,
     merged: d.status === "MERGED",

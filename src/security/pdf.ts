@@ -401,7 +401,8 @@ function cover(w: Writer) {
   // score + status
   const top = 318;
   const blocked = d.status === "BLOCKED";
-  const ok = d.status === "PASSED";
+  // Sem a análise do Rex/Bia nunca sai verde na capa.
+  const ok = d.status === "PASSED" && !d.aiNotice;
   const tone = blocked ? hex("#ff7a93") : ok ? hex("#5ee0a8") : C.coverGold;
   w.roundRect(M, top, 118, 112, 12, { fill: C.coverCard, stroke: C.coverLine, sw: 0.8 });
   const sl = "SCORE";
@@ -412,7 +413,7 @@ function cover(w: Writer) {
   const bx = M + 132;
   const bw = CW - 132;
   w.roundRect(bx, top, bw, 112, 12, { fill: blocked ? hex("#2a1b33") : ok ? hex("#0f2a2a") : hex("#2a2617"), stroke: blocked ? hex("#b3405e") : ok ? hex("#2f8f6d") : hex("#9c7b2c"), sw: 0.8 });
-  w.text(d.statusTitle, bx + 20, top + 22, { size: 14, font: w.f.bold, color: tone });
+  w.text(d.statusTitle, bx + 20, top + 22, { size: d.statusTitle.length > 30 ? 11.5 : 14, font: w.f.bold, color: tone });
   w.text(d.statusText, bx + 20, top + 46, { size: 10, color: C.coverText, width: bw - 40, lh: 15 });
 
   // identificação
@@ -427,6 +428,7 @@ function cover(w: Writer) {
     ["Ambiente", d.target?.environmentLabel ?? "—"],
     ["Total de vulnerabilidades", `${d.total}`],
     ["Responsáveis", "Rex (Red Team) · Bia (Blue Team)"],
+    ["Versão do relatório", d.version > 1 ? `v${d.version} (as anteriores ficam no histórico da execução)` : "v1"],
   ];
   let y = top + 140;
   const colW = (CW - 24) / 2;
@@ -443,6 +445,14 @@ function cover(w: Writer) {
     y += rowH + 12;
   }
   y += 6;
+  if (d.aiNotice) {
+    // Aviso de análise de IA pendente/não feita: na capa, antes de qualquer leitura.
+    const txt = `**${d.aiStatus === "pending" ? "ANÁLISE DE IA PENDENTE" : "SEM ANÁLISE DE IA"}.** ${d.aiNotice}`;
+    const h = w.measureRich(txt, CW - 32, 9.5, 14) + 20;
+    w.roundRect(M, y, CW, h, 10, { fill: hex("#2a2617"), stroke: C.coverGold, sw: 1 });
+    w.rich(txt, M + 16, y + 10, CW - 32, 9.5, C.coverGold, 14);
+    y += h + 12;
+  }
   const cls = d.simulated
     ? "**Execução de SIMULAÇÃO — dados de exemplo, não é resultado de uma checagem real.** Nenhuma requisição foi feita a um alvo real."
     : `**Classificação: CONFIDENCIAL.** Uso interno de ${d.company}. Contém detalhes de vulnerabilidades: não distribuir fora da equipe responsável.`;
@@ -501,13 +511,16 @@ function identification(w: Writer) {
   }
   w.y += recH + 14;
 
+  if (d.aiNotice) w.callout(`**${d.aiStatus === "pending" ? "Análise de IA pendente" : "Sem análise de IA"} — este resultado não é uma aprovação.** ${d.aiNotice}`, "amber");
   const statusLine =
     d.status === "BLOCKED"
       ? `**Status: Bloqueado — ${d.blockingCount} achado(s) crítico(s)/alto(s).** Score: **${d.score}/100**. Checagem ${d.kindLabel.toLowerCase()} em ${formatSP(d.startedAt)}, por Rex (Red Team) e Bia (Blue Team).`
-      : d.status === "PASSED"
+      : d.status === "PASSED" && d.aiNotice
+        ? `**Status: ${d.statusTitle.toLowerCase()}.** ${d.statusText} Score parcial: **${d.score}/100**.`
+        : d.status === "PASSED"
         ? `**Status: Liberado — nenhum crítico/alto aberto.** Score: **${d.score}/100**. Checagem ${d.kindLabel.toLowerCase()} em ${formatSP(d.startedAt)}, por Rex (Red Team) e Bia (Blue Team).`
         : `**Status: ${d.statusTitle.toLowerCase()}.** ${d.statusText} Score parcial: **${d.score}/100**.`;
-  w.callout(statusLine, d.status === "PASSED" ? "green" : d.status === "BLOCKED" ? "rose" : "amber");
+  w.callout(statusLine, d.status === "PASSED" && !d.aiNotice ? "green" : d.status === "BLOCKED" ? "rose" : "amber");
 
   w.h2("Resumo executivo, em linguagem simples");
   for (const para of d.summary) {

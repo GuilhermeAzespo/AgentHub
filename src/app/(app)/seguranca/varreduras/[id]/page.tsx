@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { Card, PageHeader, SectionTitle } from "@/components/ui";
 import { FindingRow, PhaseList, ScanStatusBadge, SimBadge, ToolTable, scanKindLabel } from "@/components/security/bits";
-import { RegenerateReport, StopScan } from "@/components/security/TargetActions";
+import { AiAnalysisActions, RegenerateReport, StopScan } from "@/components/security/TargetActions";
+import { AI_CAUSE_LABEL, aiNotice, MAX_AI_ATTEMPTS, readAnalysis } from "@/security/ai-status";
 import { phasesOf } from "@/security/phases";
 import type { TargetSnapshot } from "@/security/targets";
 import { getScanDetail } from "@/security/queries";
@@ -25,6 +26,9 @@ export default async function ScanPage({ params }: { params: Promise<{ id: strin
   const phases = phasesOf(scan);
   // O PDF é a última fase: roda logo depois do resultado final.
   const reporting = !running && phases.some((p) => p.key === "report" && (p.status === "running" || p.status === "pending")) && Date.now() - (scan.finishedAt?.getTime() ?? 0) < 5 * 60_000;
+  const ai = readAnalysis(scan.aiAnalysis);
+  const notice = aiNotice(ai, scan.aiStatus, formatSP);
+  const showAi = !running && (scan.aiStatus === "pending" || scan.aiStatus === "deterministic" || scan.aiStatus === "superseded");
   const snap = (scan.targetSnapshot ?? null) as (TargetSnapshot & { pinnedIp?: string | null; requests?: number; blocked?: string[]; stopped?: boolean }) | null;
 
   return (
@@ -67,7 +71,7 @@ export default async function ScanPage({ params }: { params: Promise<{ id: strin
         }
       />
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        <ScanStatusBadge s={scan.status} />
+        <ScanStatusBadge s={scan.status} ai={scan.aiStatus} />
         {scan.isSimulated && <SimBadge />}
         {scan.mission && (
           <Link className="text-xs text-cyan-300 hover:underline" href={`/missoes/${scan.mission.id}?aba=entrega&parte=seguranca`}>
@@ -77,6 +81,52 @@ export default async function ScanPage({ params }: { params: Promise<{ id: strin
       </div>
 
       <div className="grid gap-4">
+        {showAi && (
+          <Card className="border-amber-400/40 bg-amber-500/[0.05]">
+            <SectionTitle>Análise de IA {scan.aiStatus === "pending" ? "pendente" : scan.aiStatus === "deterministic" ? "não feita (decisão registrada)" : "substituída"}</SectionTitle>
+            {notice && <p className="text-sm text-amber-100">{notice}</p>}
+            <dl className="mt-3 grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-sm">
+              <dt className="text-slate-500">Ferramentas automáticas</dt>
+              <dd className="text-slate-200">concluídas (resultado acima vale só por elas)</dd>
+              <dt className="text-slate-500">Rex (Red Team)</dt>
+              <dd className="text-slate-300">{ai.rex.status === "done" ? "concluído" : ai.rex.status === "pending" ? `pendente${ai.rex.note ? ` — ${ai.rex.note}` : ""}` : "não planejado nesta execução"}</dd>
+              <dt className="text-slate-500">Bia (Blue Team)</dt>
+              <dd className="text-slate-300">{ai.bia.status === "done" ? "concluída" : ai.bia.status === "pending" ? `pendente${ai.bia.note ? ` — ${ai.bia.note}` : ""}` : "nada para triar"}</dd>
+              <dt className="text-slate-500">Causa</dt>
+              <dd className="text-slate-300">{ai.cause ? AI_CAUSE_LABEL[ai.cause] : "—"}{ai.lastError ? <span className="block text-xs text-slate-500">{ai.lastError}</span> : null}</dd>
+              <dt className="text-slate-500">Tentativas</dt>
+              <dd className="text-slate-300">
+                {ai.attempts} de {MAX_AI_ATTEMPTS} automáticas
+                {scan.aiNextRetryAt ? ` · próxima por volta de ${formatSP(scan.aiNextRetryAt)}${ai.retrySource === "provider" ? " (depois do reset informado pelo provedor)" : " (espera crescente)"}` : scan.aiStatus === "pending" ? " · sem nova tentativa automática" : ""}
+              </dd>
+              {ai.decision && (
+                <>
+                  <dt className="text-slate-500">Decisão</dt>
+                  <dd className="text-slate-300">
+                    {ai.decision.kind === "deterministic" ? "seguir só com o determinístico" : ai.decision.kind === "wait" ? "aguardar o reset" : "pediu modelo pago (pago continua desligado)"} · {ai.decision.by} · {formatSP(new Date(ai.decision.at))}
+                    {ai.decision.note ? ` · “${ai.decision.note}”` : ""}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {ai.plan && ai.plan.plan.length > 0 && (
+              <>
+                <div className="label mb-1 mt-4">Triagem determinística (sem IA) · {ai.plan.items} achado(s) em {ai.plan.groups.length} grupo(s)</div>
+                <ul className="grid gap-0.5 text-xs text-slate-300">
+                  {ai.plan.plan.map((l, i) => (
+                    <li key={i}>{l}</li>
+                  ))}
+                </ul>
+                <p className="mt-1 text-[11px] text-slate-500">Severidade da regra, recomendação e reteste padrão, dono pela categoria. Nada foi confirmado nem descartado sem a Bia.</p>
+              </>
+            )}
+            {scan.aiStatus !== "superseded" && (
+              <div className="mt-4">
+                <AiAnalysisActions id={scan.id} status={scan.aiStatus} allFreeOut={ai.cause === "quota" || ai.cause === "no_provider"} />
+              </div>
+            )}
+          </Card>
+        )}
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <SectionTitle>Alvo</SectionTitle>
@@ -142,6 +192,10 @@ export default async function ScanPage({ params }: { params: Promise<{ id: strin
                 {scan.reports.map((r, i) => (
                   <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span className="font-mono text-slate-200">{r.fileName}</span>
+                    <a className="text-cyan-300 hover:underline" href={`/api/security/scans/${scan.id}/report.pdf?v=${r.version}`}>
+                      v{r.version}
+                    </a>
+                    {(r.aiStatus === "pending" || r.aiStatus === "deterministic") && <span className="text-amber-300">{r.aiStatus === "pending" ? "sem análise de IA" : "só determinístico"}</span>}
                     {r.isSimulated && <SimBadge />}
                     {i === 0 && <span className="text-emerald-300">atual</span>}
                     <span className="text-slate-500">

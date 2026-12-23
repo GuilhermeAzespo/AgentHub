@@ -30,6 +30,7 @@ export interface PanelData {
     rate: { rpm: number; concurrency: number };
     recent: { calls: number; ok: number; quota: number; errors: number };
     diagnostic: ProviderDiagnostic;
+    budget: { limit: number; reservePct: number; generalCap: number; byClass: { security: number; approval: number; general: number } } | null;
   }[];
   agents: { slug: string; name: string; role: string; group: string; chain: [string, Tier][]; paid: { provider: string; model: string } | null }[];
   ceilings: { maxCalls: number; maxCallsPerAgent: number; maxInputTokens: number; maxOutputTokens: number; maxMinutes: number };
@@ -220,6 +221,7 @@ function DiagnosticsSection({ data }: { data: PanelData }) {
                   {nf(d.usage.inputTokens)} entrada · {nf(d.usage.outputTokens)} saída
                 </dd>
               </dl>
+              {p.budget && <BudgetBlock b={p.budget} />}
               {d.usage.byCause.length > 0 && (
                 <ul className="mt-2 grid gap-0.5 text-[11px] text-slate-400">
                   {d.usage.byCause.map((c) => (
@@ -235,6 +237,32 @@ function DiagnosticsSection({ data }: { data: PanelData }) {
         })}
       </div>
     </Section>
+  );
+}
+
+function BudgetBlock({ b }: { b: NonNullable<PanelData["providers"][number]["budget"]> }) {
+  const used = b.byClass.security + b.byClass.approval + b.byClass.general;
+  const pct = (n: number) => `${Math.min(100, (n / b.limit) * 100)}%`;
+  const reserved = used >= b.generalCap;
+  return (
+    <div className="mt-3 rounded-lg border border-white/[0.06] px-3 py-2">
+      <div className="flex items-center justify-between text-[11px] text-slate-400">
+        <span>Cota de hoje (estimada): {nf(used)} de {nf(b.limit)}</span>
+        <span>{b.reservePct}% reservado</span>
+      </div>
+      <div className="relative mt-1.5 h-2 overflow-hidden rounded-full bg-white/[0.06]" aria-hidden>
+        <div className="absolute inset-y-0 left-0 bg-cyan-400/70" style={{ width: pct(b.byClass.general) }} />
+        <div className="absolute inset-y-0 bg-violet-400/80" style={{ left: pct(b.byClass.general), width: pct(b.byClass.approval) }} />
+        <div className="absolute inset-y-0 bg-rose-400/80" style={{ left: pct(b.byClass.general + b.byClass.approval), width: pct(b.byClass.security) }} />
+        <div className="absolute inset-y-0 w-px bg-amber-300" style={{ left: pct(b.generalCap) }} />
+      </div>
+      <ul className="mt-1.5 grid gap-0.5 text-[11px] text-slate-400">
+        <li>Trabalho comum: {nf(b.byClass.general)} (vai até {nf(b.generalCap)})</li>
+        <li>Aprovações (plano e revisão): {nf(b.byClass.approval)}</li>
+        <li>Segurança (Rex/Bia): {nf(b.byClass.security)}</li>
+      </ul>
+      {reserved && <p className="mt-1 text-[11px] text-amber-200">O resto do dia fica para segurança e aprovações; o trabalho comum espera o reset.</p>}
+    </div>
   );
 }
 

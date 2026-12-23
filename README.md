@@ -489,6 +489,15 @@ Cada erro de provedor é classificado pela causa real, sem expor a chave: **cota
 
 **Erro de configuração** (chave, acesso, modelo) não é tratado como falta de cota: não tem previsão, o breaker fica aberto até salvar a chave ou testar de novo, e a missão pede decisão. O breaker de cota/queda sobrevive a reinício (é reaberto a partir do último estado gravado), e listar modelos no boot não "desmarca" uma espera de cota ainda vigente.
 
+### Sem cota gratuita: resultado honesto e reserva
+
+- **Reserva de cota:** cada provedor gratuito tem um teto diário estimado (`LLM_*_DAILY_CALLS`). Os últimos 30% (`LLM_FREE_RESERVE_PCT`) ficam para **segurança** (Rex/Bia) e **aprovações** (plano e revisão de código); o trabalho comum é pulado ali com o motivo "cota reservada" e espera o reset (o dia de cota vira no fuso do provedor: meia-noite do Pacífico no Gemini, UTC no OpenRouter). A tela Provedores de IA mostra o consumo do dia por tipo de trabalho, o teto e a linha da reserva.
+- **Menos chamadas:** a triagem da Bia é uma chamada só para todos os achados; respostas iguais vêm do cache; diff, relatório das ferramentas e evidências vão **mascarados** e curtos para o modelo (nada de segredo cru).
+- **Checagem de segurança sem Rex/Bia** (cota, provedor fora, resposta inválida): o resultado **nunca é "aprovado"**. Fica **"concluído com ressalvas — análise de IA pendente"** (ou **"bloqueado — análise de IA pendente"**), na tela, nas listas, no Markdown e no PDF (aviso na capa e no resumo). Crítico/alto encontrado pelas ferramentas continua bloqueando com ou sem IA, e o merge de uma entrega espera a análise ou a sua decisão.
+- **Triagem determinística (sem IA):** severidade da regra, recomendação e critério de reteste padrão, dono pela categoria (Kai código, Otto infra), prazo pela severidade e agrupamento do mesmo problema em vários lugares. Não confirma nem descarta nada: isso continua com a Bia.
+- **Fila de reanálise:** tenta sozinha com espera crescente (2, 4, 8 min… até 6 h), nunca antes do reset informado pelo provedor, até 6 tentativas; se todos os gratuitos estão em espera, não gasta tentativa. Na execução: **Tentar novamente agora**, **Aguardar o reset**, **Seguir só com o determinístico** (fica registrado e o resultado vira "concluído sem IA", não "aprovado") e, quando todos os gratuitos acabaram, **Quero decidir sobre modelo pago** — que só registra o pedido: o pago continua desligado até o administrador ligar `ALLOW_PAID_MODELS`, definir orçamento e aprovar.
+- **PDF versionado:** cada reanálise ou decisão gera uma nova versão (`-v2`, `-v3`…); as anteriores continuam baixáveis no histórico da execução.
+
 ### Trocar um agente para pago (futuro)
 
 Só por configuração: em **Provedores de IA → Modelo pago**, escolha o provedor/modelo do agente (ex.: Kai → Anthropic `claude-sonnet-5-5`), informe o preço por milhão de tokens e o orçamento por missão, defina `ALLOW_PAID_MODELS=true` e a chave do provedor pago no Easypanel e aprove a primeira ativação. O resto da corporação continua nos gratuitos, e se o pago falhar a cadeia gratuita assume (nunca o contrário).
@@ -526,6 +535,8 @@ Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente
 | `MISSION_NO_PROGRESS_WAVES` | não | `3` | Iterações seguidas sem nenhuma tarefa concluída antes de pausar por falta de progresso. |
 | `MISSION_MAX_INPUT_TOKENS` / `MISSION_MAX_OUTPUT_TOKENS` / `MISSION_MAX_MINUTES` | não | `400000` / `100000` / `45` | Tetos de tokens e minutos de modelo por missão. |
 | `LLM_GEMINI_RPM` / `LLM_GEMINI_CONCURRENCY` (idem `GROQ`, `OPENROUTER`) | não | 10/2, 30/3, 20/2 | Ritmo de cada provedor. |
+| `LLM_GEMINI_DAILY_CALLS` (idem `GROQ`, `OPENROUTER`) | não | 250, 1000, 50 | Teto diário estimado de chamadas no plano gratuito (0 = sem teto). |
+| `LLM_FREE_RESERVE_PCT` | não | `30` | % do teto diário guardada para segurança (Rex/Bia) e aprovações (plano e revisão); o trabalho comum para antes dela. |
 | `LLM_MAX_INPUT_CHARS` | não | `24000` | Acima disso o prompt é cortado (com registro). |
 | `LLM_CALL_TIMEOUT_MS` | não | `45000` | Tempo máximo de cada chamada ao provedor. |
 | `RUN_SEED` | não | `false` | `true` cria/atualiza a equipe inicial ao subir o container (idempotente). |

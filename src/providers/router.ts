@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { createAdapter, type ChatAdapter, type FetchFn } from "./adapters";
 import { PROVIDERS, type ProviderId, type RouteEntry } from "./catalog";
 import { ProviderRegistry, RateWaitTooLong, ResponseCache, trimContext } from "./control";
+import { quotaDayStart, workClassOf } from "./budget";
 import { CAUSE_LABEL, DAILY_PROBE_MS, estimateRetry } from "./diagnosis";
 import { priceFor, type LlmConfig, type Profile } from "./settings";
 import {
@@ -179,6 +180,7 @@ export class RouterProvider implements LLMProvider {
       });
 
     const all = this.candidates(req);
+    const workClass = workClassOf(req.purpose);
     // Cache: o mesmo pedido (sistema + prompt + cadeia) devolve a mesma resposta já validada.
     const cacheKey = req.only || req.purpose === "health" || req.benchmarkId ? null : ResponseCache.key([req.purpose, req.system, prompt, all.map((c) => `${c.provider}:${c.model}`)]);
     if (cacheKey) {
@@ -229,6 +231,16 @@ export class RouterProvider implements LLMProvider {
         failures.push(`${def.name}: ${br.reason}`);
         continue;
       }
+      // Reserva: trabalho comum não come a cota guardada para segurança e aprovações.
+      if (!c.paid && !req.only) {
+        const b = reg.ledger.check(c.provider, workClass, this.cfg.dailyCalls?.[c.provider] ?? 0, this.cfg.reservePct ?? 30, reg.now());
+        if (!b.allowed) {
+          log(c, { status: "SKIPPED", errorKind: "reserved", error: `${def.name}: ${b.reason}` });
+          retryAts.push(quotaDayStart(c.provider, reg.now()) + 86_400_000);
+          failures.push(`${def.name}: cota restante reservada para segurança e aprovações`);
+          continue;
+        }
+      }
 
       const isFallback = tried > 0;
       if (isFallback) meta.fallbacks++;
@@ -255,6 +267,7 @@ export class RouterProvider implements LLMProvider {
         const t0 = reg.now();
         meta.attempts++;
         if (retry > 0) meta.retries++;
+        if (!c.paid) reg.ledger.add(c.provider, workClass, 1, reg.now());
         try {
           const signal = req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(this.cfg.callTimeoutMs)]) : AbortSignal.timeout(this.cfg.callTimeoutMs);
           const r = await adapter.chat({ model: c.model, system: req.system, prompt: currentPrompt, maxTokens: req.maxTokens, signal });

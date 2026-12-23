@@ -2,6 +2,7 @@
 // tela "Provedores de IA" (gravados no banco, com prioridade sobre o ambiente).
 // Este módulo é puro (sem banco): o carregamento fica em settings-store.ts.
 import { DEFAULT_MISSION_CEILINGS } from "@/domain/types";
+import { DEFAULT_DAILY_CALLS } from "./budget";
 import {
   ALL_PROVIDERS,
   DEFAULT_PAID_ROUTING,
@@ -49,6 +50,10 @@ export interface LlmConfig {
   routing: Record<string, RouteEntry[]>;
   paidRouting: Record<string, PaidRoute>;
   rates: Record<ProviderId, { rpm: number; concurrency: number }>;
+  /** teto diário estimado de chamadas no plano gratuito (0 = sem teto) */
+  dailyCalls: Record<ProviderId, number>;
+  /** % do teto diário guardada para segurança e aprovações */
+  reservePct: number;
   ceilings: typeof DEFAULT_MISSION_CEILINGS;
   maxInputChars: number;
   callTimeoutMs: number;
@@ -97,6 +102,7 @@ function parsePrices(raw: string | undefined): Record<string, ModelPrice> {
 export function buildLlmConfig(env: NodeJS.ProcessEnv, stored: StoredLlmSettings = {}, storedKeys: Partial<Record<ProviderId, string>> = {}): LlmConfig {
   const models = {} as LlmConfig["models"];
   const rates = {} as LlmConfig["rates"];
+  const dailyCalls = {} as LlmConfig["dailyCalls"];
   const keys: LlmConfig["keys"] = {};
   for (const id of ALL_PROVIDERS) {
     const def = PROVIDERS[id];
@@ -111,6 +117,7 @@ export function buildLlmConfig(env: NodeJS.ProcessEnv, stored: StoredLlmSettings
       rpm: num(sr?.rpm ?? env[`${envPrefix}_RPM`], def.rpm, 1, 10_000),
       concurrency: num(sr?.concurrency ?? env[`${envPrefix}_CONCURRENCY`], def.concurrency, 1, 64),
     };
+    dailyCalls[id] = def.kind === "free" ? num(env[`${envPrefix}_DAILY_CALLS`], DEFAULT_DAILY_CALLS[id] ?? 0, 0, 1_000_000) : 0;
     const k = str(storedKeys[id]);
     const e = str(env[def.keyEnv]);
     if (k) keys[id] = { value: k, source: "painel" };
@@ -143,6 +150,8 @@ export function buildLlmConfig(env: NodeJS.ProcessEnv, stored: StoredLlmSettings
     routing,
     paidRouting,
     rates,
+    dailyCalls,
+    reservePct: num(env.LLM_FREE_RESERVE_PCT, 30, 0, 90),
     ceilings,
     maxInputChars: num(stored.maxInputChars ?? env.LLM_MAX_INPUT_CHARS, 24_000, 2_000, 400_000),
     callTimeoutMs: num(stored.callTimeoutMs ?? env.LLM_CALL_TIMEOUT_MS, 45_000, 5_000, 600_000),

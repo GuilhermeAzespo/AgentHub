@@ -8,6 +8,8 @@ import type { Prisma, PrismaClient, SecurityFinding, SecurityScan } from "@prism
 import type { PrismaCodeDelivery } from "@/code/delivery";
 import { workspaceRoot } from "@/code/workspace";
 import type { GateItem, RedTeamResult, TriageResult } from "./ai";
+import { aiNotice, classifyAiFailure, deterministicTriage, MAX_AI_ATTEMPTS, nextRetry, readAnalysis, type AiAnalysis, type AiDecision, type AiStatus } from "./ai-status";
+import { formatSP } from "./schedule";
 import { collectFindings } from "./collect";
 import type { GateStart, GateVerdict, SecurityPort } from "./port";
 import { DEFAULT_SCHEDULES, nextRunAt, type ScheduleSpec } from "./schedule";
@@ -53,6 +55,8 @@ const addHist = (f: { history: Prisma.JsonValue; status: string }, by: string, n
   [...hist(f), { at: new Date().toISOString(), by, from: f.status, ...(to ? { to } : {}), note }].slice(-50) as unknown as Prisma.InputJsonValue;
 const KIND_PT: Record<string, string> = { GATE: "portão", MANUAL: "manual", DAILY: "diário", WEEKLY: "semanal", MONTHLY: "mensal", RELEASE: "release" };
 const toolsOf = (s: { tools: Prisma.JsonValue }) => (Array.isArray(s.tools) ? (s.tools as unknown as ToolRun[]) : []);
+/** Substitui a linha da ferramenta (reanálise não duplica "Rex"/"Bia" na tabela). */
+const putTool = (tools: ToolRun[], t: ToolRun) => [...tools.filter((x) => x.name !== t.name), t];
 const scopeOf = (s: { workspaceId: string | null; repositoryId: string | null }): Scope => (s.workspaceId ? { workspaceId: s.workspaceId } : { repositoryId: s.repositoryId, workspaceId: null });
 
 export function gateItem(f: SecurityFinding): GateItem {
@@ -382,8 +386,10 @@ export class PrismaSecurity implements SecurityPort {
     if (!p.result) {
       const pending = await this.db.securityFinding.findMany({ where: { ...scope, tool: "rex", status: "AWAITING_RETEST" } });
       for (const f of pending) await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "OPEN", history: addHist(f, "Rex", "Reteste não concluído; continua aberto.", "OPEN") } });
-      tools.push({ name: "Rex (red team)", kind: "red team (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
-      await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.note ?? "não concluiu"}`.trim() } });
+      const next = putTool(tools, { name: "Rex (red team)", kind: "red team (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
+      const a = readAnalysis(scan.aiAnalysis);
+      a.rex = { status: "pending", note: p.note ?? "não concluiu" };
+      await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: next as unknown as Prisma.InputJsonValue, aiAnalysis: a as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.note ?? "não concluiu"}`.trim() } });
       return;
     }
     const raws: RawFinding[] = p.result.findings.map((f) => ({
@@ -415,7 +421,7 @@ export class PrismaSecurity implements SecurityPort {
         });
       }
     }
-    tools.push({
+    const next = putTool(tools, {
       name: "Rex (red team)",
       kind: "red team (IA)",
       status: scan.isSimulated ? "simulated" : "ran",
@@ -424,7 +430,9 @@ export class PrismaSecurity implements SecurityPort {
       note: `${p.result.findings.length} achado(s) novo(s), ${p.result.retest.length} retestado(s)`,
       external: false,
     });
-    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.result.summary}`.trim() } });
+    const a = readAnalysis(scan.aiAnalysis);
+    a.rex = { status: "done", note: `${p.result.findings.length} achado(s) novo(s), ${p.result.retest.length} retestado(s)` };
+    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: next as unknown as Prisma.InputJsonValue, aiAnalysis: a as unknown as Prisma.InputJsonValue, log: `${scan.log}\n[Rex] ${p.result.summary}`.trim() } });
   }
 
   async untriaged(scanId: string): Promise<GateItem[]> {
@@ -437,8 +445,36 @@ export class PrismaSecurity implements SecurityPort {
     const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: p.scanId } });
     const tools = toolsOf(scan);
     if (!p.result) {
-      tools.push({ name: "Bia (triagem)", kind: "triagem (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
-      await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, verdict: `Triagem não concluída: ${p.note ?? "erro"}. Achados sem triagem contam como abertos.` } });
+      // Sem IA: triagem mínima determinística (severidade da regra, recomendação,
+      // dono e prazo padrão, agrupamento). Não confirma nem descarta: o achado
+      // continua "sem triagem" até a Bia rodar.
+      const list = await this.db.securityFinding.findMany({ where: { ...scopeOf(scan), triaged: false, status: "OPEN" } });
+      const det = deterministicTriage(list.map((f) => ({ ...gateItem(f), recommendation: f.recommendation })));
+      for (const d of det.decisions) {
+        const f = list.find((x) => x.id === d.id)!;
+        await this.db.securityFinding.update({
+          where: { id: f.id },
+          data: {
+            recommendation: (f.recommendation || d.recommendation).slice(0, 2000),
+            retestCriteria: (f.retestCriteria || d.retest).slice(0, 1000),
+            assigneeAgentId: f.assigneeAgentId ?? p.owners[d.owner] ?? null,
+            dueAt: f.dueAt ?? new Date(Date.now() + d.dueDays * 86_400_000),
+            history: addHist(f, "AgentHub", "Triagem determinística (sem IA): severidade da regra mantida, dono e prazo padrão. Aguarda a triagem da Bia."),
+          },
+        });
+      }
+      const next = putTool(tools, { name: "Bia (triagem)", kind: "triagem (IA)", status: "error", findings: 0, durationMs: 0, note: p.note ?? "não concluiu", external: false });
+      const a = readAnalysis(scan.aiAnalysis);
+      a.bia = { status: "pending", note: p.note ?? "não concluiu" };
+      a.plan = det.plan;
+      await this.db.securityScan.update({
+        where: { id: scan.id },
+        data: {
+          tools: next as unknown as Prisma.InputJsonValue,
+          aiAnalysis: a as unknown as Prisma.InputJsonValue,
+          verdict: `Triagem da Bia não concluída: ${p.note ?? "erro"}. Aplicada a triagem determinística (sem IA) em ${det.plan.items} achado(s); nada foi confirmado nem descartado sem a Bia.`,
+        },
+      });
       return;
     }
     const scope = scopeOf(scan);
@@ -470,21 +506,95 @@ export class PrismaSecurity implements SecurityPort {
         },
       });
     }
-    tools.push({ name: "Bia (triagem)", kind: "triagem (IA)", status: scan.isSimulated ? "simulated" : "ran", findings: p.result.decisions.length, durationMs: 0, note: `${p.result.decisions.length - fp} confirmado(s), ${fp} falso(s) positivo(s)`, external: false });
-    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: tools as unknown as Prisma.InputJsonValue, verdict: p.result.summary.slice(0, 4000) } });
+    const next = putTool(tools, { name: "Bia (triagem)", kind: "triagem (IA)", status: scan.isSimulated ? "simulated" : "ran", findings: p.result.decisions.length, durationMs: 0, note: `${p.result.decisions.length - fp} confirmado(s), ${fp} falso(s) positivo(s)`, external: false });
+    const a = readAnalysis(scan.aiAnalysis);
+    a.bia = { status: "done", note: `${p.result.decisions.length - fp} confirmado(s), ${fp} falso(s) positivo(s)` };
+    await this.db.securityScan.update({ where: { id: scan.id }, data: { tools: next as unknown as Prisma.InputJsonValue, aiAnalysis: a as unknown as Prisma.InputJsonValue, verdict: p.result.summary.slice(0, 4000) } });
+  }
+
+  /** Falha do Rex/Bia: guarda a causa (cota, erro, formato) e quando o provedor disse que volta. */
+  async noteAiFailure(scanId: string, err: unknown) {
+    const scan = await this.db.securityScan.findUnique({ where: { id: scanId }, select: { aiAnalysis: true } });
+    if (!scan) return;
+    const a = readAnalysis(scan.aiAnalysis);
+    const c = classifyAiFailure(err);
+    a.cause = c.cause;
+    a.lastError = c.message;
+    a.reason = c.message;
+    a.providerRetryAt = c.retryAt ? c.retryAt.toISOString() : null;
+    await this.db.securityScan.update({ where: { id: scanId }, data: { aiAnalysis: a as unknown as Prisma.InputJsonValue } });
+  }
+
+  /** Guarda os arquivos analisados (a reanálise do Rex usa a mesma lista, sem clonar de novo). */
+  async rememberFiles(scanId: string, files: string[]) {
+    const scan = await this.db.securityScan.findUnique({ where: { id: scanId }, select: { aiAnalysis: true } });
+    if (!scan) return;
+    const a = readAnalysis(scan.aiAnalysis);
+    a.files = files.slice(0, 300);
+    await this.db.securityScan.update({ where: { id: scanId }, data: { aiAnalysis: a as unknown as Prisma.InputJsonValue } });
+  }
+
+  /**
+   * Estado da análise de IA ao fechar: Rex planejado e não concluído, ou achado
+   * ainda sem triagem da Bia → "pending" (nunca "aprovado"). Agenda a próxima
+   * tentativa (backoff, respeitando o reset do provedor).
+   */
+  private aiOutcome(scan: SecurityScan, all: SecurityFinding[], opts: { stopped?: string | null; aiInterrupted?: string | null }, now = new Date()): { status: AiStatus; analysis: AiAnalysis; nextAt: Date | null } {
+    const a = readAnalysis(scan.aiAnalysis);
+    const rexPhase = phasesOf(scan).find((p) => p.key === "red_team");
+    const rexTool = toolsOf(scan).find((t) => t.name === "Rex (red team)");
+    if (a.rex.status !== "done") {
+      if (rexTool && rexTool.status !== "error") a.rex = { status: "done", note: rexTool.note };
+      else if (rexTool) a.rex = { status: "pending", note: a.rex.note ?? rexTool.note };
+      else if (rexPhase && rexPhase.status !== "stopped" && rexPhase.status !== "done") a.rex = { status: "pending", note: rexPhase.note ?? "o Rex não rodou" };
+      else if (opts.aiInterrupted && scan.kind === "GATE") a.rex = { status: "pending", note: opts.aiInterrupted };
+    }
+    const untriaged = all.filter((f) => f.status === "OPEN" && !f.triaged).length;
+    if (untriaged) a.bia = { status: "pending", note: a.bia.status === "pending" && a.bia.note ? a.bia.note : `${untriaged} achado(s) sem triagem da Bia` };
+    else if (a.bia.status === "pending") a.bia = { status: "done", note: "todos os achados triados" };
+    const pending = a.rex.status === "pending" || a.bia.status === "pending";
+    if (opts.stopped) return { status: (scan.aiStatus as AiStatus) || "", analysis: a, nextAt: null };
+    if (!pending) {
+      a.cause = null;
+      a.reason = null;
+      a.nextRetryAt = null;
+      a.retrySource = null;
+      return { status: "done", analysis: a, nextAt: null };
+    }
+    if (opts.aiInterrupted && !a.cause) {
+      const c = classifyAiFailure(new Error(opts.aiInterrupted));
+      a.cause = c.cause === "provider_error" ? "interrupted" : c.cause;
+      a.reason = opts.aiInterrupted.slice(0, 400);
+    }
+    if (!a.cause) {
+      const c = classifyAiFailure(new Error(a.rex.note ?? a.bia.note ?? "análise de IA não concluída"));
+      a.cause = c.cause;
+      a.reason = (a.rex.status === "pending" ? a.rex.note : a.bia.note) ?? null;
+    }
+    if (a.decision?.kind === "deterministic") return { status: "deterministic", analysis: { ...a, nextRetryAt: null, retrySource: null }, nextAt: null };
+    const nx = nextRetry(a.attempts, a.providerRetryAt ? new Date(a.providerRetryAt) : null, now.getTime());
+    a.nextRetryAt = nx ? nx.at.toISOString() : null;
+    a.retrySource = nx ? nx.source : null;
+    return { status: "pending", analysis: a, nextAt: nx?.at ?? null };
   }
 
   /** Fecha a varredura: status, contagens, resumo e alertas. */
-  async finishScan(scanId: string, opts: { stopped?: string | null } = {}): Promise<GateVerdict> {
+  async finishScan(scanId: string, opts: { stopped?: string | null; aiInterrupted?: string | null; reanalysis?: boolean } = {}): Promise<GateVerdict> {
     const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
     const v = await this.verdictFor(scopeOf(scan), scan);
     const all = await this.db.securityFinding.findMany({ where: scopeOf(scan) });
     const active = all.filter((f) => isActive(f));
-    const finishedAt = new Date();
+    const finishedAt = opts.reanalysis && scan.finishedAt ? scan.finishedAt : new Date();
     const stopped = opts.stopped ?? null;
-    const summary = stopped
-      ? `⏹ Execução interrompida (${stopped}${scan.stoppedBy ? `, por ${scan.stoppedBy}` : ""}). O que rodou até a parada está registrado; nada foi dado como corrigido com base nela.\n${v.summary}`
-      : v.summary;
+    const ai = this.aiOutcome(scan, all, opts);
+    const notice = aiNotice(ai.analysis, ai.status, formatSP);
+    const summary = [
+      stopped ? `⏹ Execução interrompida (${stopped}${scan.stoppedBy ? `, por ${scan.stoppedBy}` : ""}). O que rodou até a parada está registrado; nada foi dado como corrigido com base nela.` : "",
+      notice ? `⚠ ${notice}` : "",
+      ai.status === "pending" || ai.status === "deterministic" ? v.summary.replace("✅ Nenhum achado crítico/alto aberto: o portão de segurança liberou a entrega.", "Nenhum achado crítico/alto aberto nas ferramentas automáticas (sem a análise de IA isto não é aprovação).") : v.summary,
+    ]
+      .filter(Boolean)
+      .join("\n");
     await this.db.securityScan.update({
       where: { id: scan.id },
       data: {
@@ -494,8 +604,23 @@ export class PrismaSecurity implements SecurityPort {
         counts: countBySeverity(active) as unknown as Prisma.InputJsonValue,
         summary: summary.slice(0, 8000),
         phase: null,
+        aiStatus: ai.status,
+        aiAnalysis: ai.analysis as unknown as Prisma.InputJsonValue,
+        aiNextRetryAt: ai.nextAt,
       },
     });
+    if (ai.status === "pending") {
+      await this.alert({
+        dedupeKey: `ai-pending:${scan.id}`,
+        kind: "AI_PENDING",
+        severity: null,
+        title: `Análise de IA pendente (${KIND_PT[scan.kind] ?? scan.kind.toLowerCase()})`,
+        body: (notice ?? "Rex/Bia não concluíram.").slice(0, 600),
+        repositoryId: scan.repositoryId,
+        scanId: scan.id,
+        missionId: scan.missionId,
+      });
+    }
     // Alertas: crítico/alto confirmado (ou sem triagem) aberto, uma vez por achado+severidade+status.
     for (const f of all.filter((x) => isBlocking(x))) {
       await this.alert({
@@ -522,7 +647,52 @@ export class PrismaSecurity implements SecurityPort {
         scanId: scan.id,
       });
     }
-    return { ...v, scanId: scan.id };
+    return { ...v, summary: summary, scanId: scan.id, aiPending: ai.status === "pending" ? (notice ?? "análise de IA pendente") : null };
+  }
+
+  /**
+   * Decisão do usuário quando a IA gratuita não está disponível:
+   * - wait: aguardar o reset (a fila tenta sozinha);
+   * - deterministic: seguir só com a análise determinística (fica registrado; não vira "aprovado");
+   * - paid_requested: registra o pedido; o pago continua desligado até o
+   *   administrador ligar ALLOW_PAID_MODELS e definir orçamento. Nada é gasto aqui.
+   */
+  async decideAi(scanId: string, kind: AiDecision["kind"], by: string, note?: string | null) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    if (scan.status === "RUNNING") throw new Error("A execução ainda está rodando.");
+    if (scan.aiStatus !== "pending" && !(kind === "wait" && scan.aiStatus === "deterministic")) throw new Error("Não há análise de IA pendente nesta execução.");
+    const a = readAnalysis(scan.aiAnalysis);
+    const at = new Date();
+    const clean = note?.trim().slice(0, 500) || null;
+    a.decision = { kind, by, at: at.toISOString(), note: clean };
+    const what = { wait: "aguardar o reset da cota gratuita", deterministic: "seguir só com a análise determinística (sem IA)", paid_requested: "pedir o uso de modelo pago" }[kind];
+    a.history = [...a.history, { at: at.toISOString(), by, action: `decision:${kind}`, note: clean ?? what }].slice(-30);
+    let status: AiStatus = scan.aiStatus as AiStatus;
+    let nextAt = scan.aiNextRetryAt;
+    if (kind === "deterministic") {
+      status = "deterministic";
+      nextAt = null;
+      a.nextRetryAt = null;
+    } else if (kind === "wait") {
+      status = "pending";
+      const nx = nextRetry(Math.min(a.attempts, MAX_AI_ATTEMPTS - 1), a.providerRetryAt ? new Date(a.providerRetryAt) : null, at.getTime());
+      nextAt = nx?.at ?? null;
+      a.nextRetryAt = nextAt?.toISOString() ?? null;
+      a.retrySource = nx?.source ?? null;
+    }
+    await this.db.securityScan.update({ where: { id: scanId }, data: { aiStatus: status, aiAnalysis: a as unknown as Prisma.InputJsonValue, aiNextRetryAt: nextAt } });
+    await this.db.event.create({
+      data: {
+        missionId: scan.missionId,
+        type: "SECURITY_AI_DECISION",
+        summary:
+          kind === "paid_requested"
+            ? `${by} pediu modelo pago para a análise de IA da execução de segurança. Pago continua desligado (ALLOW_PAID_MODELS=false, orçamento zero): nada foi gasto; o pedido ficou registrado para o administrador.`
+            : `${by} decidiu ${what} na execução de segurança${clean ? `: ${clean}` : ""}.`,
+      },
+    });
+    if (kind === "deterministic") await this.finishScan(scanId, { reanalysis: true });
+    return { status, nextRetryAt: nextAt };
   }
 
   async failScan(scanId: string, error: string) {
@@ -628,8 +798,8 @@ export class PrismaSecurity implements SecurityPort {
     };
   }
 
-  async finishGate(scanId: string) {
-    const v = await this.finishScan(scanId);
+  async finishGate(scanId: string, opts: { aiInterrupted?: string | null } = {}) {
+    const v = await this.finishScan(scanId, { aiInterrupted: opts.aiInterrupted ?? null });
     await this.generateReport(scanId, "AgentHub (portão da entrega)").catch((e) => console.error("[seguranca] PDF do portão:", (e as Error).message));
     return v;
   }
@@ -670,7 +840,8 @@ export class PrismaSecurity implements SecurityPort {
     const ws = await this.db.missionWorkspace.findUnique({ where: { missionId } });
     if (!ws) return { scanId: null, blocking: [], scheduled: [], fixed: 0, falsePositives: 0, accepted: 0, summary: "" };
     const last = await this.db.securityScan.findFirst({ where: { workspaceId: ws.id }, orderBy: { startedAt: "desc" } });
-    return { ...(await this.verdictFor({ workspaceId: ws.id }, last)), scanId: last?.id ?? null };
+    const aiPending = last?.aiStatus === "pending" ? (aiNotice(readAnalysis(last.aiAnalysis), "pending", formatSP) ?? "análise de IA pendente") : null;
+    return { ...(await this.verdictFor({ workspaceId: ws.id }, last)), scanId: last?.id ?? null, aiPending };
   }
 
   // ==================================================================

@@ -170,12 +170,16 @@ export async function runSecurityScan(p: {
   let cost = 0;
   try {
     const material = await sec.runAutomated(scan.id, { shouldStop, signal: ctrl.signal });
+    await sec.rememberFiles(scan.id, material.files);
     let stopped = material.stopped ?? ((await shouldStop()) ? "execução interrompida pelo usuário" : null);
     const deep = p.kind === "MONTHLY";
     const plannedRex = phases.includes("red_team");
     // Rex: checagem completa/manual, exercício mensal e checagem de release.
     if (plannedRex && stopped) await sec.setPhase(scan.id, "red_team", "stopped", stopped);
-    else if (plannedRex && !provider) await sec.setPhase(scan.id, "red_team", "skipped", "provedor de IA indisponível");
+    else if (plannedRex && !provider) {
+      await sec.setPhase(scan.id, "red_team", "skipped", "provedor de IA indisponível");
+      await sec.noteAiFailure(scan.id, new Error("nenhum provedor de IA disponível"));
+    }
     if (provider && plannedRex && !stopped) {
       await sec.setPhase(scan.id, "red_team", "running");
       await sec.queueRexRetest(scan.id);
@@ -204,6 +208,7 @@ export async function runSecurityScan(p: {
         result = parseRedTeam(res.text);
       } catch (e) {
         note = (e as Error).message;
+        await sec.noteAiFailure(scan.id, e);
       }
       await sec.recordRedTeam({ scanId: scan.id, result, note, rexId: ids.rex });
       await sec.setPhase(scan.id, "red_team", result ? "done" : "error", result ? `${result.findings.length} achado(s) novo(s), ${result.retest.length} retestado(s)` : (note ?? "não concluiu"));
@@ -221,12 +226,14 @@ export async function runSecurityScan(p: {
         result = parseTriage(res.text);
       } catch (e) {
         note = (e as Error).message;
+        await sec.noteAiFailure(scan.id, e);
       }
       await sec.applyTriage({ scanId: scan.id, result, note, biaId: ids.bia, owners: { kai: ids.kai, otto: ids.otto } });
       await sec.setPhase(scan.id, "triage", result ? "done" : "error", result ? `${result.decisions.length} decisão(ões) da Bia` : (note ?? "não concluiu"));
     } else if (items.length) {
+      await sec.noteAiFailure(scan.id, new Error("nenhum provedor de IA disponível"));
       await sec.applyTriage({ scanId: scan.id, result: null, note: "provedor de IA indisponível", biaId: ids.bia, owners: { kai: ids.kai, otto: ids.otto } });
-      await sec.setPhase(scan.id, "triage", "error", "provedor de IA indisponível: achados ficam abertos sem triagem");
+      await sec.setPhase(scan.id, "triage", "error", "provedor de IA indisponível: triagem determinística aplicada; a Bia fica pendente");
     } else {
       await sec.setPhase(scan.id, "triage", "done", "nada novo para triar");
     }
@@ -245,11 +252,13 @@ export async function runSecurityScan(p: {
           ? `Teste de segurança ${labelKind(p.kind)} em ${repo.name} interrompido (${stopped}).`
           : verdict.blocking.length
             ? `Teste de segurança ${labelKind(p.kind)} em ${repo.name}: ${verdict.blocking.length} achado(s) crítico/alto aberto(s).`
-            : `Teste de segurança ${labelKind(p.kind)} em ${repo.name} sem achado crítico/alto aberto.`,
+            : verdict.aiPending
+              ? `Teste de segurança ${labelKind(p.kind)} em ${repo.name} concluído com ressalvas: sem crítico/alto nas ferramentas, mas a análise de IA (Rex/Bia) está pendente.`
+              : `Teste de segurança ${labelKind(p.kind)} em ${repo.name} sem achado crítico/alto aberto.`,
       },
     });
     // Entrega aguardando aprovação que ficou liberada: refaz os artefatos retidos.
-    if (ws && !stopped && !verdict.blocking.length && ws.status === "AWAITING_APPROVAL") {
+    if (ws && !stopped && !verdict.blocking.length && !verdict.aiPending && ws.status === "AWAITING_APPROVAL") {
       const m = await prisma.mission.findUnique({ where: { id: ws.missionId } });
       if (m) await getCodeDelivery().generateArtifacts(ws.missionId, m.title).catch(() => undefined);
     }

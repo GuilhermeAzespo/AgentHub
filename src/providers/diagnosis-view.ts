@@ -1,7 +1,12 @@
 // Visão de diagnóstico de um provedor (pura): a mesma informação na tela
 // Provedores de IA e, depois, no MCP. Horários em Brasília; previsão sempre
 // marcada como "informada pelo provedor" ou "estimativa".
-import { CAUSE_ACTION, CAUSE_LABEL, CONFIG_CAUSES, type ErrorCause } from "./diagnosis";
+import {
+  CAUSE_ACTION,
+  CAUSE_LABEL,
+  CONFIG_CAUSES,
+  type ErrorCause,
+} from "./diagnosis";
 
 export interface HealthRow {
   status: string;
@@ -33,15 +38,46 @@ export interface ProviderDiagnostic {
   stateLabel: string;
   /** o erro é de configuração: esperar não resolve */
   isConfig: boolean;
-  lastError: { cause: string | null; label: string; action: string | null; message: string | null; at: string | null; httpStatus: number | null; model: string | null } | null;
-  breaker: { open: boolean; kind: string | null; until: string | null; reason: string | null; label: string };
+  lastError: {
+    cause: string | null;
+    label: string;
+    action: string | null;
+    message: string | null;
+    at: string | null;
+    httpStatus: number | null;
+    model: string | null;
+  } | null;
+  breaker: {
+    open: boolean;
+    kind: string | null;
+    until: string | null;
+    reason: string | null;
+    label: string;
+  };
   /** próxima tentativa permitida (breaker) e previsão de retorno da cota */
   nextAttemptAt: string | null;
-  forecast: { at: string; source: "provider" | "estimate"; label: string } | null;
-  usage: { calls: number; ok: number; errors: number; skipped: number; inputTokens: number; outputTokens: number; byCause: { cause: string; label: string; count: number }[] };
+  forecast: {
+    at: string;
+    source: "provider" | "estimate";
+    label: string;
+  } | null;
+  usage: {
+    calls: number;
+    ok: number;
+    errors: number;
+    skipped: number;
+    inputTokens: number;
+    outputTokens: number;
+    byCause: { cause: string; label: string; count: number }[];
+  };
 }
 
-const SP = (d: Date) => d.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
+const SP = (d: Date) =>
+  d.toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    dateStyle: "short",
+    timeStyle: "short",
+  });
 
 const STATE_LABEL: Record<ProviderDiagnostic["state"], string> = {
   ok: "saudável",
@@ -52,18 +88,36 @@ const STATE_LABEL: Record<ProviderDiagnostic["state"], string> = {
   unknown: "não testado",
 };
 
-export function providerDiagnostic(h: HealthRow | null, usage: UsageRow[], hasKey: boolean, now = new Date()): ProviderDiagnostic {
+export function providerDiagnostic(
+  h: HealthRow | null,
+  usage: UsageRow[],
+  hasKey: boolean,
+  now = new Date(),
+): ProviderDiagnostic {
   const cause = (h?.lastErrorCause ?? null) as ErrorCause | null;
-  const isConfig = !!cause && CONFIG_CAUSES.includes(cause) && h?.status === "misconfigured";
-  const state: ProviderDiagnostic["state"] = !hasKey ? "no_key" : !h ? "unknown" : (["ok", "quota", "down", "misconfigured"].includes(h.status) ? h.status : "unknown") as ProviderDiagnostic["state"];
-  const open = !!h?.cooldownUntil && h.cooldownUntil > now && h.breakerKind !== null;
+  const isConfig =
+    !!cause && CONFIG_CAUSES.includes(cause) && h?.status === "misconfigured";
+  const state: ProviderDiagnostic["state"] = !hasKey
+    ? "no_key"
+    : !h
+      ? "unknown"
+      : ((["ok", "quota", "down", "misconfigured"].includes(h.status)
+          ? h.status
+          : "unknown") as ProviderDiagnostic["state"]);
+  const open =
+    !!h?.cooldownUntil && h.cooldownUntil > now && h.breakerKind !== null;
   const misconfOpen = state === "misconfigured";
   const forecast =
-    h?.retryAt && h.retryAt > now && (h.retrySource === "provider" || h.retrySource === "estimate")
+    h?.retryAt &&
+    h.retryAt > now &&
+    (h.retrySource === "provider" || h.retrySource === "estimate")
       ? {
           at: h.retryAt.toISOString(),
           source: h.retrySource as "provider" | "estimate",
-          label: h.retrySource === "provider" ? `volta em ${SP(h.retryAt)} (informado pelo provedor)` : `estimativa: por volta de ${SP(h.retryAt)} (o provedor não informou)`,
+          label:
+            h.retrySource === "provider"
+              ? `volta em ${SP(h.retryAt)} (informado pelo provedor)`
+              : `estimativa: por volta de ${SP(h.retryAt)} (o provedor não informou)`,
         }
       : null;
   const byCause = new Map<string, number>();
@@ -93,8 +147,8 @@ export function providerDiagnostic(h: HealthRow | null, usage: UsageRow[], hasKe
       h && (h.lastError || cause)
         ? {
             cause,
-            label: cause ? CAUSE_LABEL[cause] ?? cause : "erro",
-            action: cause ? CAUSE_ACTION[cause] ?? null : null,
+            label: cause ? (CAUSE_LABEL[cause] ?? cause) : "erro",
+            action: cause ? (CAUSE_ACTION[cause] ?? null) : null,
             message: h.lastError,
             at: (h.lastErrorAt ?? h.lastCheckAt)?.toISOString() ?? null,
             httpStatus: h.lastHttpStatus,
@@ -106,9 +160,17 @@ export function providerDiagnostic(h: HealthRow | null, usage: UsageRow[], hasKe
       kind: misconfOpen ? "misconfigured" : open ? h!.breakerKind : null,
       until: open ? h!.cooldownUntil!.toISOString() : null,
       reason: open || misconfOpen ? (h?.breakerReason ?? null) : null,
-      label: misconfOpen ? "aberto até corrigir a configuração (salvar a chave ou testar de novo)" : open ? `aberto até ${SP(h!.cooldownUntil!)}` : "fechado (pode tentar)",
+      label: misconfOpen
+        ? "aberto até corrigir a configuração (salvar a chave ou testar de novo)"
+        : open
+          ? `aberto até ${SP(h!.cooldownUntil!)}`
+          : "fechado (pode tentar)",
     },
-    nextAttemptAt: misconfOpen ? null : open ? h!.cooldownUntil!.toISOString() : now.toISOString(),
+    nextAttemptAt: misconfOpen
+      ? null
+      : open
+        ? h!.cooldownUntil!.toISOString()
+        : now.toISOString(),
     forecast: isConfig ? null : forecast,
     usage: {
       calls,
@@ -117,7 +179,13 @@ export function providerDiagnostic(h: HealthRow | null, usage: UsageRow[], hasKe
       skipped,
       inputTokens,
       outputTokens,
-      byCause: [...byCause.entries()].sort((a, b) => b[1] - a[1]).map(([c, count]) => ({ cause: c, label: CAUSE_LABEL[c as ErrorCause] ?? c, count })),
+      byCause: [...byCause.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([c, count]) => ({
+          cause: c,
+          label: CAUSE_LABEL[c as ErrorCause] ?? c,
+          count,
+        })),
     },
   };
 }

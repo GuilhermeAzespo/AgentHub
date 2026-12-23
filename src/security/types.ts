@@ -5,6 +5,7 @@ export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 export type FindingStatus = "OPEN" | "IN_FIX" | "AWAITING_RETEST" | "FIXED" | "FALSE_POSITIVE" | "RISK_ACCEPTED" | "DUPLICATE";
 export type ScanKind = "GATE" | "MANUAL" | "DAILY" | "WEEKLY" | "MONTHLY" | "RELEASE";
 export type ScanStatus = "RUNNING" | "PASSED" | "BLOCKED" | "ERROR" | "STOPPED";
+export type { AiStatus } from "./ai-status";
 
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 export const SEVERITY_RANK: Record<Severity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
@@ -106,10 +107,14 @@ export interface ScanOutcome {
   sbom?: unknown;
 }
 
-/** Mascara qualquer coisa com cara de segredo num trecho de evidência. */
+/** Mascara qualquer coisa com cara de segredo num trecho de evidência (corta em 400 caracteres). */
 export function maskEvidence(s: string): string {
+  return maskSecrets(s.slice(0, 400));
+}
+
+/** Mesmo mascaramento, sem cortar (diff e relatórios enviados ao modelo). */
+export function maskSecrets(s: string): string {
   return s
-    .slice(0, 400)
     .replace(/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{6,}/g, "$1_****")
     .replace(/\bgithub_pat_[A-Za-z0-9_]{6,}/g, "github_pat_****")
     .replace(/\bAKIA[0-9A-Z]{4,}/g, "AKIA****")
