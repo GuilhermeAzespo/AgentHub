@@ -1,4 +1,5 @@
 "use client";
+import type { ProviderDiagnostic } from "@/providers/diagnosis-view";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -28,6 +29,7 @@ export interface PanelData {
     defaults: { main: string; fast: string };
     rate: { rpm: number; concurrency: number };
     recent: { calls: number; ok: number; quota: number; errors: number };
+    diagnostic: ProviderDiagnostic;
   }[];
   agents: { slug: string; name: string; role: string; group: string; chain: [string, Tier][]; paid: { provider: string; model: string } | null }[];
   ceilings: { maxCalls: number; maxCallsPerAgent: number; maxInputTokens: number; maxOutputTokens: number; maxMinutes: number };
@@ -109,6 +111,7 @@ export function LlmSettingsPanel({ data }: { data: PanelData }) {
     <div className="space-y-6">
       {ro && <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 px-4 py-3 text-sm text-amber-200">Somente administradores alteram os provedores de IA. Você está vendo em modo leitura.</div>}
       <ProfileSection data={data} ro={ro} />
+      <DiagnosticsSection data={data} />
       <DataUseWarning />
       <KeysSection data={data} ro={ro} />
       <RoutingSection data={data} ro={ro} />
@@ -155,6 +158,81 @@ function ProfileSection({ data, ro }: { data: PanelData; ro: boolean }) {
       {data.note && <p className="mt-3 text-sm text-amber-200">{data.note}</p>}
       <div className="mt-2 flex gap-3">
         <Feedback a={a} />
+      </div>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------------------ diagnóstico
+const DIAG_TONE: Record<ProviderDiagnostic["state"], string> = {
+  ok: "border-emerald-400/40 bg-emerald-400/10 text-emerald-300",
+  quota: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+  down: "border-orange-400/40 bg-orange-400/10 text-orange-300",
+  misconfigured: "border-rose-400/40 bg-rose-400/10 text-rose-300",
+  no_key: "border-slate-500/40 text-slate-400",
+  unknown: "border-slate-500/40 text-slate-400",
+};
+
+const nf = (n: number) => n.toLocaleString("pt-BR");
+
+function DiagnosticsSection({ data }: { data: PanelData }) {
+  const free = data.providers.filter((p) => p.kind === "free");
+  return (
+    <Section title="Diagnóstico e uso (últimas 24 h)" hint="Último erro classificado, estado do circuit breaker e previsão de retorno de cada provedor gratuito. Horários de Brasília. Erro de configuração não é falta de cota: esperar não resolve.">
+      <div className="grid gap-4 lg:grid-cols-3">
+        {free.map((p) => {
+          const d = p.diagnostic;
+          return (
+            <div key={p.id} className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display text-sm font-semibold text-white">{p.name}</span>
+                <Pill tone={DIAG_TONE[d.state]}>{d.stateLabel}</Pill>
+              </div>
+              {d.lastError ? (
+                <div className={`mt-3 rounded-lg border px-3 py-2 ${d.isConfig ? "border-rose-400/30 bg-rose-500/[0.06]" : "border-white/[0.06] bg-white/[0.02]"}`}>
+                  <div className="font-semibold text-slate-100">
+                    {d.lastError.label}
+                    {d.lastError.httpStatus ? <span className="font-normal text-slate-400"> · HTTP {d.lastError.httpStatus}</span> : null}
+                  </div>
+                  <div className="text-slate-400">
+                    {d.lastError.at ? fmt(d.lastError.at) : "—"}
+                    {d.lastError.model ? <> · modelo <code className="text-slate-300">{d.lastError.model}</code></> : null}
+                  </div>
+                  {d.lastError.action && <div className="mt-1 text-slate-300">{d.lastError.action}</div>}
+                  {d.lastError.message && <div className="mt-1 break-words text-[11px] text-slate-500">{d.lastError.message}</div>}
+                </div>
+              ) : (
+                <p className="mt-3 text-slate-500">Nenhum erro registrado.</p>
+              )}
+              <dl className="mt-3 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-slate-400">
+                <dt>Circuit breaker</dt>
+                <dd className={d.breaker.open ? "text-amber-200" : "text-slate-300"}>{d.breaker.label}</dd>
+                <dt>Próxima tentativa</dt>
+                <dd className="text-slate-300">{d.nextAttemptAt ? (new Date(d.nextAttemptAt) <= new Date() ? "liberada agora" : fmt(d.nextAttemptAt)) : "só depois de corrigir"}</dd>
+                <dt>Previsão da cota</dt>
+                <dd className={d.forecast?.source === "estimate" ? "text-slate-400 italic" : "text-slate-300"}>{d.forecast?.label ?? "—"}</dd>
+                <dt>Chamadas</dt>
+                <dd className="text-slate-300">
+                  {nf(d.usage.calls)} ({nf(d.usage.ok)} ok, {nf(d.usage.errors)} erro{d.usage.errors === 1 ? "" : "s"}){d.usage.skipped ? `, ${nf(d.usage.skipped)} pulada(s)` : ""}
+                </dd>
+                <dt>Tokens</dt>
+                <dd className="text-slate-300">
+                  {nf(d.usage.inputTokens)} entrada · {nf(d.usage.outputTokens)} saída
+                </dd>
+              </dl>
+              {d.usage.byCause.length > 0 && (
+                <ul className="mt-2 grid gap-0.5 text-[11px] text-slate-400">
+                  {d.usage.byCause.map((c) => (
+                    <li key={c.cause} className="flex justify-between gap-2">
+                      <span>{c.label}</span>
+                      <span className="tabular-nums text-slate-300">{nf(c.count)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
       </div>
     </Section>
   );

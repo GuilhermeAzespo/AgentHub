@@ -1,3 +1,4 @@
+import { causeOfKind, type ErrorCause } from "./diagnosis";
 // Contrato comum para qualquer provedor de IA (mock, gratuitos, pagos).
 
 /** Para que serve a chamada — ajuda o orquestrador a montar prompts e o mock a responder. */
@@ -93,6 +94,10 @@ export class ProviderCallError extends Error {
     readonly status: number | null = null,
     /** espera pedida pelo provedor (Retry-After / retryDelay), em ms */
     readonly retryAfterMs: number | null = null,
+    /** diagnóstico fino (cota diária x minuto, rede x 5xx, configuração...) */
+    readonly cause: ErrorCause = causeOfKind(kind),
+    /** "provider" quando a espera veio do provedor; null quando não informou */
+    readonly retrySource: "provider" | null = retryAfterMs !== null ? "provider" : null,
   ) {
     super(message);
     this.name = "ProviderCallError";

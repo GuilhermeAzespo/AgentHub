@@ -8,7 +8,9 @@ import { ALL_PROVIDERS, PROVIDERS, type ProviderId } from "@/providers/catalog";
 import { sharedRegistry } from "@/providers/control";
 import { currentLlmConfig, resolveProfile } from "@/providers/settings";
 import { ProviderCallError } from "@/providers/types";
-import { ensureLlmSettings, prismaCallLogger } from "@/lib/llm-server";
+import { ensureLlmSettings, healthData, prismaCallLogger } from "@/lib/llm-server";
+import { CONFIG_CAUSES, estimateRetry } from "@/providers/diagnosis";
+import type { HealthPatch } from "@/providers/router";
 
 export interface ConnectionResult {
   provider: ProviderId;
@@ -31,20 +33,26 @@ export async function validateModels(provider: ProviderId): Promise<Record<strin
     const has = (m: string) => list.includes(m) || (provider === "openrouter" && (m === "openrouter/free" || m.endsWith(":free") && list.includes(m)));
     const models = Object.fromEntries(wanted.map((m) => [m, has(m)]));
     const missing = Object.entries(models).filter(([, ok]) => !ok).map(([m]) => m);
+    const now = new Date();
+    if (missing.length) {
+      const data = { status: "misconfigured", lastCheckAt: now, models, lastError: `Modelo(s) não encontrado(s) na conta: ${missing.join(", ")}`, lastErrorCause: "model_unavailable", lastErrorAt: now, lastModel: missing[0], breakerKind: "misconfigured", retryAt: null, retrySource: null };
+      await prisma.providerHealth.upsert({ where: { provider }, create: { provider, ...data }, update: data });
+      return models;
+    }
+    // Listar modelos não gasta cota de geração: não prova que a cota voltou.
+    // Espera de cota/queda ainda vigente continua como está.
+    const cur = await prisma.providerHealth.findUnique({ where: { provider }, select: { status: true, cooldownUntil: true } });
+    const waiting = !!cur && (cur.status === "quota" || cur.status === "down") && !!cur.cooldownUntil && cur.cooldownUntil > now;
     await prisma.providerHealth.upsert({
       where: { provider },
-      create: { provider, status: missing.length ? "misconfigured" : "ok", lastCheckAt: new Date(), models, lastError: missing.length ? `Modelo(s) não encontrado(s) na conta: ${missing.join(", ")}` : null },
-      update: { status: missing.length ? "misconfigured" : "ok", lastCheckAt: new Date(), models, lastError: missing.length ? `Modelo(s) não encontrado(s) na conta: ${missing.join(", ")}` : null },
+      create: { provider, status: "ok", lastCheckAt: now, models, lastError: null },
+      update: waiting ? { lastCheckAt: now, models } : { status: "ok", lastCheckAt: now, models, lastError: null, breakerKind: null },
     });
     return models;
   } catch (e) {
-    const err = e as ProviderCallError;
-    const status = err.kind === "auth" ? "misconfigured" : err.kind === "quota" ? "quota" : "down";
-    await prisma.providerHealth.upsert({
-      where: { provider },
-      create: { provider, status, lastCheckAt: new Date(), lastError: err.message },
-      update: { status, lastCheckAt: new Date(), lastError: err.message },
-    });
+    const err = e instanceof ProviderCallError ? e : new ProviderCallError("unavailable", (e as Error).message);
+    const patch = failurePatch(provider, err, null);
+    await prisma.providerHealth.upsert({ where: { provider }, create: { provider, ...healthData(patch) }, update: healthData(patch) });
     return null;
   }
 }
@@ -72,7 +80,7 @@ export async function testConnection(provider: ProviderId, by: string): Promise<
     await prisma.providerHealth.upsert({
       where: { provider },
       create: { provider, status, lastCheckAt: new Date(), lastOkAt: new Date(), lastError: missing.length ? `Modelo(s) não encontrado(s): ${missing.join(", ")}` : null },
-      update: { status, lastCheckAt: new Date(), lastOkAt: new Date(), lastError: missing.length ? `Modelo(s) não encontrado(s): ${missing.join(", ")}` : null, cooldownUntil: null },
+      update: { status, lastCheckAt: new Date(), lastOkAt: new Date(), lastModel: r.model, lastError: missing.length ? `Modelo(s) não encontrado(s): ${missing.join(", ")}` : null, ...(missing.length ? { lastErrorCause: "model_unavailable", lastErrorAt: new Date() } : {}), cooldownUntil: null, retryAt: null, retrySource: null, breakerKind: null, breakerReason: null },
     });
     sharedRegistry().release(provider);
     await prisma.event.create({ data: { type: "PROVIDER_TESTED", summary: `${by} testou a conexão com ${def.name}: ok (${latencyMs} ms).` } });
@@ -87,16 +95,29 @@ export async function testConnection(provider: ProviderId, by: string): Promise<
   } catch (e) {
     const err = e instanceof ProviderCallError ? e : new ProviderCallError("unavailable", (e as Error).message);
     const latencyMs = Date.now() - t0;
-    prismaCallLogger.log(logEntry(provider, model, "ERROR", latencyMs, err.kind, err.message, err.status));
-    const status = err.kind === "auth" || err.kind === "model_not_found" ? "misconfigured" : err.kind === "quota" ? "quota" : "down";
-    await prisma.providerHealth.upsert({
-      where: { provider },
-      create: { provider, status, lastCheckAt: new Date(), lastError: err.message },
-      update: { status, lastCheckAt: new Date(), lastError: err.message },
-    });
+    prismaCallLogger.log({ ...logEntry(provider, model, "ERROR", latencyMs, err.kind, err.message, err.status), errorCause: err.cause });
+    const patch = failurePatch(provider, err, model);
+    const status = patch.status;
+    await prisma.providerHealth.upsert({ where: { provider }, create: { provider, ...healthData(patch) }, update: healthData(patch) });
     await prisma.event.create({ data: { type: "PROVIDER_TESTED", summary: `${by} testou a conexão com ${def.name}: ${err.message}` } });
     return { provider, ok: false, status, latencyMs, message: err.message, models };
   }
+}
+
+/** Diagnóstico de uma falha do teste/validação (mesmos campos que o roteador grava). */
+export function failurePatch(provider: string, err: ProviderCallError, model: string | null, now = Date.now()): HealthPatch {
+  const config = CONFIG_CAUSES.includes(err.cause);
+  const status = config ? "misconfigured" : err.kind === "quota" ? "quota" : "down";
+  const est = err.retryAfterMs !== null ? now + err.retryAfterMs : estimateRetry(provider, err.cause, now);
+  return {
+    status,
+    error: err.message,
+    cause: err.cause,
+    httpStatus: err.status,
+    model,
+    retryAt: config || est === null ? null : new Date(est),
+    retrySource: config || est === null ? null : err.retryAfterMs !== null ? "provider" : "estimate",
+  };
 }
 
 function logEntry(provider: string, model: string, status: "SUCCESS" | "ERROR" | "BLOCKED", latencyMs: number, errorKind: string | null, error: string | null, httpStatus: number | null = null) {
@@ -140,6 +161,27 @@ export async function resumeQuotaWaits(now = new Date()): Promise<number> {
   return due.length;
 }
 
+/**
+ * Depois de reiniciar, o breaker em memória começa vazio: sem isto o processo
+ * novo voltaria a martelar um provedor que ainda está sem cota. Só cota/queda
+ * com prazo futuro voltam; configuração errada é revalidada pelo boot.
+ */
+export function rehydrateBreakers(
+  rows: { provider: string; status: string; cooldownUntil: Date | null; breakerReason: string | null; lastError: string | null }[],
+  reg: { open(provider: string, ms: number, kind: "quota" | "down", reason: string): void },
+  now = Date.now(),
+): number {
+  let n = 0;
+  for (const r of rows) {
+    if (r.status !== "quota" && r.status !== "down") continue;
+    const until = r.cooldownUntil?.getTime() ?? 0;
+    if (until <= now) continue;
+    reg.open(r.provider, until - now, r.status, r.breakerReason ?? r.lastError ?? r.status);
+    n++;
+  }
+  return n;
+}
+
 const g = globalThis as unknown as { __agenthubLlmJobs?: NodeJS.Timeout };
 
 export function startLlmJobs() {
@@ -149,6 +191,13 @@ export function startLlmJobs() {
     const cfg = currentLlmConfig();
     const r = resolveProfile(cfg);
     console.log(`[ia] perfil ${r.profile}${r.note ? ` (${r.note})` : ""}; provedores gratuitos com chave: ${r.freeReady.join(", ") || "nenhum"}.`);
+    try {
+      const rows = await prisma.providerHealth.findMany({ select: { provider: true, status: true, cooldownUntil: true, breakerReason: true, lastError: true } });
+      const n = rehydrateBreakers(rows, sharedRegistry());
+      if (n) console.log(`[ia] ${n} provedor(es) continuam em espera de cota/queda após reinício.`);
+    } catch (e) {
+      console.error("[ia] reidratar breakers:", (e as Error).message);
+    }
     for (const id of ALL_PROVIDERS) if (cfg.keys[id] && (PROVIDERS[id].kind === "free" || cfg.allowPaid)) await validateModels(id).catch(() => null);
   })();
   g.__agenthubLlmJobs = setInterval(() => {

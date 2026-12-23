@@ -478,6 +478,17 @@ A tabela inicial está em [config/llm-routing.json](config/llm-routing.json) e a
 - **Economia de contexto**: prompts acima de 24 mil caracteres são cortados no meio (com marcador e registro de quanto foi cortado), respostas idênticas vêm do cache (1 h) e as saídas pedidas são curtas e estruturadas.
 - **Missão sensível** (caixa no formulário de nova missão): provedores que podem usar o conteúdo (Gemini gratuito) são pulados; se não houver alternativa, a missão pede decisão antes de enviar qualquer coisa.
 
+### Diagnóstico dos provedores (cota, configuração e rede)
+
+Cada erro de provedor é classificado pela causa real, sem expor a chave: **cota diária**, **limite por minuto**, **pedido de crédito** (402, nunca vira gasto), **chave inválida**, **acesso negado**, **modelo indisponível/desativado**, **pedido grande demais**, **DNS**, **TLS**, **rede**, **tempo esgotado**, **sobrecarga (503/529)**, **erro 5xx** e **resposta inválida**. Em Provedores de IA, a seção **Diagnóstico e uso (últimas 24 h)** mostra por provedor gratuito:
+
+- último erro (causa, o que fazer, mensagem do provedor já sem segredos, horário de Brasília, HTTP e modelo tentado);
+- estado do **circuit breaker** e a **próxima tentativa permitida**;
+- **previsão de retorno da cota**: "informado pelo provedor" quando vem `Retry-After`, `X-RateLimit-Reset` (OpenRouter), `x-ratelimit-reset-*` (Groq) ou `retryDelay` (Gemini); senão "estimativa" (Gemini: meia-noite do Pacífico; OpenRouter: meia-noite UTC; Groq: janela móvel, ~1 h), sondando de novo a cada 15 min;
+- chamadas, sucessos, erros por causa, puladas e tokens de entrada/saída.
+
+**Erro de configuração** (chave, acesso, modelo) não é tratado como falta de cota: não tem previsão, o breaker fica aberto até salvar a chave ou testar de novo, e a missão pede decisão. O breaker de cota/queda sobrevive a reinício (é reaberto a partir do último estado gravado), e listar modelos no boot não "desmarca" uma espera de cota ainda vigente.
+
 ### Trocar um agente para pago (futuro)
 
 Só por configuração: em **Provedores de IA → Modelo pago**, escolha o provedor/modelo do agente (ex.: Kai → Anthropic `claude-sonnet-5-5`), informe o preço por milhão de tokens e o orçamento por missão, defina `ALLOW_PAID_MODELS=true` e a chave do provedor pago no Easypanel e aprove a primeira ativação. O resto da corporação continua nos gratuitos, e se o pago falhar a cadeia gratuita assume (nunca o contrário).

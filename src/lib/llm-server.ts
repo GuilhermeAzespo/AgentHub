@@ -9,7 +9,7 @@ import { prisma } from "@/persistence/db";
 import { workspaceRoot } from "@/code/workspace";
 import { ALL_PROVIDERS, isProviderId, type ProviderId } from "@/providers/catalog";
 import { cachedLlmSettings, setCachedLlmSettings, type StoredLlmSettings } from "@/providers/settings";
-import type { CallLogger, LlmCallLog } from "@/providers/router";
+import type { CallLogger, HealthPatch, LlmCallLog } from "@/providers/router";
 import { scrubSecrets } from "@/providers/adapters";
 
 const SETTINGS_KEY = "llm";
@@ -136,6 +136,27 @@ export async function keySources(): Promise<Record<ProviderId, "painel" | "ambie
 }
 
 // ---------------------------------------------------------------- registro e saúde
+/**
+ * Campos de ProviderHealth a partir de um evento. Sucesso limpa o breaker e a
+ * previsão, mas mantém o último erro (com horário) para o diagnóstico.
+ */
+export function healthData(patch: HealthPatch, now = new Date()) {
+  if (patch.ok) {
+    return { status: patch.status, lastOkAt: now, lastCheckAt: now, cooldownUntil: null, retryAt: null, retrySource: null, breakerKind: null, breakerReason: null, ...(patch.model ? { lastModel: patch.model } : {}) };
+  }
+  return {
+    status: patch.status,
+    lastCheckAt: now,
+    ...(patch.error !== undefined ? { lastError: patch.error ? scrubSecrets(patch.error).slice(0, 500) : null, lastErrorAt: now, breakerReason: patch.error ? scrubSecrets(patch.error).slice(0, 200) : null } : {}),
+    ...(patch.cause !== undefined ? { lastErrorCause: patch.cause } : {}),
+    ...(patch.httpStatus !== undefined ? { lastHttpStatus: patch.httpStatus } : {}),
+    ...(patch.model !== undefined ? { lastModel: patch.model } : {}),
+    ...(patch.cooldownUntil !== undefined ? { cooldownUntil: patch.cooldownUntil } : {}),
+    ...(patch.retryAt !== undefined ? { retryAt: patch.retryAt, retrySource: patch.retrySource ?? null } : {}),
+    ...(patch.breakerKind !== undefined ? { breakerKind: patch.breakerKind } : {}),
+  };
+}
+
 export const prismaCallLogger: CallLogger = {
   log(e: LlmCallLog) {
     void prisma.llmCall
@@ -144,6 +165,7 @@ export const prismaCallLogger: CallLogger = {
           ...e,
           error: e.error ? scrubSecrets(e.error).slice(0, 1000) : null,
           errorKind: e.errorKind ?? null,
+          errorCause: e.errorCause ?? null,
           httpStatus: e.httpStatus ?? null,
           benchmarkId: e.benchmarkId ?? null,
         },
@@ -151,25 +173,7 @@ export const prismaCallLogger: CallLogger = {
       .catch((err) => console.error("[ia] falha ao registrar chamada:", (err as Error).message));
   },
   health(provider, patch) {
-    const now = new Date();
-    void prisma.providerHealth
-      .upsert({
-        where: { provider },
-        create: {
-          provider,
-          status: patch.status,
-          lastError: patch.error ? scrubSecrets(patch.error).slice(0, 500) : null,
-          lastOkAt: patch.ok ? now : null,
-          cooldownUntil: patch.cooldownUntil ?? null,
-        },
-        update: {
-          status: patch.status,
-          ...(patch.ok ? { lastOkAt: now, cooldownUntil: null } : {}),
-          ...(patch.error !== undefined ? { lastError: patch.error ? scrubSecrets(patch.error).slice(0, 500) : null } : {}),
-          ...(patch.cooldownUntil !== undefined ? { cooldownUntil: patch.cooldownUntil } : {}),
-        },
-      })
-      .catch(() => undefined);
+    void prisma.providerHealth.upsert({ where: { provider }, create: { provider, ...healthData(patch) }, update: healthData(patch) }).catch(() => undefined);
   },
 };
 

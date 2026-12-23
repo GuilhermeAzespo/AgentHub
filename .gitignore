@@ -7,6 +7,10 @@
 !.env.example
 *.pem
 *.key
+# Relatórios de segurança de sistemas reais (achados de produção): nunca versionar.
+# O exemplo de simulação (relatorio-seguranca-red-blue-team-exemplo.pdf) continua no repositório.
+/docs/relatorio-seguranca-*.pdf
+!/docs/relatorio-seguranca-red-blue-team-exemplo.pdf
 
 # --- Dependências ---
 node_modules/

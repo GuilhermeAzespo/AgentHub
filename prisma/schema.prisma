@@ -416,6 +416,8 @@ model LlmCall {
   status         String
   /// quota | unavailable | timeout | auth | invalid | bad_request | paid_blocked | sensitive_blocked | circuit_open
   errorKind      String?
+  /// diagnóstico fino (quota_daily, rate_limit, auth_invalid, model_unavailable, network_dns, overloaded...)
+  errorCause     String?
   httpStatus     Int?
   error          String?
   isFallback     Boolean  @default(false)
@@ -458,16 +460,27 @@ model ProviderSecret {
 
 /// Saúde de cada provedor (teste de conexão, validação de modelos, erros recentes).
 model ProviderHealth {
-  provider      String    @id
+  provider       String    @id
   /// ok | misconfigured | quota | down | unknown
-  status        String    @default("unknown")
-  lastCheckAt   DateTime?
-  lastOkAt      DateTime?
-  lastError     String?
-  cooldownUntil DateTime?
+  status         String    @default("unknown")
+  lastCheckAt    DateTime?
+  lastOkAt       DateTime?
+  lastError      String?
+  /// diagnóstico do último erro (ver src/providers/diagnosis.ts), HTTP, horário e modelo tentado
+  lastErrorCause String?
+  lastErrorAt    DateTime?
+  lastHttpStatus Int?
+  lastModel      String?
+  /// previsão de retorno: "provider" = informado pelo provedor; "estimate" = estimativa
+  retryAt        DateTime?
+  retrySource    String?
+  /// breaker: quota | down | misconfigured (cooldownUntil = até quando não tenta)
+  breakerKind    String?
+  breakerReason  String?
+  cooldownUntil  DateTime?
   /// modelos conferidos na lista do provedor: { "modelo": true/false }
-  models        Json?
-  updatedAt     DateTime  @updatedAt
+  models         Json?
+  updatedAt      DateTime  @updatedAt
 }
 
 /// Benchmark reproduzível (3 missões de exemplo x provedores disponíveis).

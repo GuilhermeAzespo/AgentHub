@@ -5,6 +5,7 @@ import { prisma } from "@/persistence/db";
 import { ALL_PROVIDERS, PROVIDERS, ROUTE_GROUP_LABEL } from "@/providers/catalog";
 import { currentLlmConfig, resolveProfile } from "@/providers/settings";
 import { providerStatus } from "@/providers";
+import { providerDiagnostic } from "@/providers/diagnosis-view";
 import { ensureLlmSettings, keySources } from "@/lib/llm-server";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export default async function ProvidersPage() {
     keySources(),
     prisma.providerHealth.findMany(),
     prisma.agent.findMany({ orderBy: { order: "asc" }, select: { slug: true, name: true, role: true } }),
-    prisma.llmCall.groupBy({ by: ["provider", "status", "errorKind"], where: { createdAt: { gte: since } }, _count: { _all: true } }),
+    prisma.llmCall.groupBy({ by: ["provider", "status", "errorKind", "errorCause"], where: { createdAt: { gte: since }, purpose: { not: "benchmark" } }, _count: { _all: true }, _sum: { inputTokens: true, outputTokens: true } }),
   ]);
 
   const data: PanelData = {
@@ -59,6 +60,11 @@ export default async function ProvidersPage() {
         models: cfg.models[id],
         defaults: def.defaults,
         rate: cfg.rates[id],
+        diagnostic: providerDiagnostic(
+          h ?? null,
+          rows.map((x) => ({ status: x.status, errorCause: x.errorCause, errorKind: x.errorKind, count: x._count._all, inputTokens: x._sum.inputTokens ?? 0, outputTokens: x._sum.outputTokens ?? 0 })),
+          !!sources[id],
+        ),
         recent: {
           calls: sum((x) => x.status === "SUCCESS" || x.status === "ERROR"),
           ok: sum((x) => x.status === "SUCCESS"),

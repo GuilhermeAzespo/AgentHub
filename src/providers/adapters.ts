@@ -2,6 +2,7 @@
 // o Anthropic (pago, preparado para o futuro) tem o seu formato próprio.
 // As chaves só existem aqui, no servidor, e nunca entram em mensagens de erro.
 import { PROVIDERS, type ProviderId } from "./catalog";
+import { CAUSE_LABEL, diagnoseHttp, diagnoseNetwork, resetFromResponse } from "./diagnosis";
 import { ProviderCallError } from "./types";
 
 export type FetchFn = typeof fetch;
@@ -32,6 +33,7 @@ const approx = (s: string) => Math.max(1, Math.ceil(s.length / 4));
 
 /** Converte Retry-After (segundos ou data HTTP) e retryDelay do Gemini ("30s") em ms. */
 export function parseRetryAfter(header: string | null, body: string, now = Date.now()): number | null {
+  if (!header) return resetFromResponse({ get: () => null }, body, now);
   if (header) {
     const secs = Number(header);
     if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
@@ -50,33 +52,27 @@ export function parseRetryAfter(header: string | null, body: string, now = Date.
 /** Tira qualquer coisa parecida com chave de uma mensagem antes de registrar. */
 export function scrubSecrets(text: string): string {
   return text
-    .replace(/(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|sk-or-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,})/g, "****")
+    .replace(/(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_-]{20,}|sk-or-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,})/g, "****")
     .replace(/(key=)[^&\s"]+/gi, "$1****")
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1****");
 }
 
-async function classify(res: Response, provider: string): Promise<ProviderCallError> {
+export async function classify(res: Response, provider: string): Promise<ProviderCallError> {
   const body = await res.text().catch(() => "");
   const short = scrubSecrets(body.replace(/\s+/g, " ").slice(0, 300));
   const status = res.status;
   const name = PROVIDERS[provider as ProviderId]?.name ?? provider;
-  if (status === 429) {
-    return new ProviderCallError("quota", `${name}: limite/cota atingido (429). ${short}`.trim(), status, parseRetryAfter(res.headers.get("retry-after"), body));
-  }
-  if (status === 401 || status === 403) return new ProviderCallError("auth", `${name} recusou a chave (${status}). Confira a chave em Provedores de IA.`, status);
-  if (status === 404) return new ProviderCallError("model_not_found", `${name}: modelo ou endpoint não encontrado (404). Confira o nome do modelo em Provedores de IA. ${short}`.trim(), status);
-  if (status === 408 || status === 504) return new ProviderCallError("timeout", `${name}: tempo esgotado no provedor (${status}).`, status);
-  if (status >= 500) return new ProviderCallError("unavailable", `${name} indisponível (${status}). ${short}`.trim(), status, parseRetryAfter(res.headers.get("retry-after"), body));
-  // Alguns provedores devolvem 400/413 para cota diária ou contexto grande demais.
-  if (/quota|rate.?limit|resource.?exhausted/i.test(body)) return new ProviderCallError("quota", `${name}: cota esgotada (${status}). ${short}`.trim(), status, parseRetryAfter(res.headers.get("retry-after"), body));
-  return new ProviderCallError("bad_request", `${name} recusou o pedido (${status}). ${short}`.trim(), status);
+  const d = diagnoseHttp(status, res.headers, body);
+  const hint = d.kind === "auth" ? " Confira a chave/conta em Provedores de IA." : d.kind === "model_not_found" ? " Confira o nome do modelo em Provedores de IA." : "";
+  return new ProviderCallError(d.kind, `${name}: ${CAUSE_LABEL[d.cause].toLowerCase()} (HTTP ${status}).${hint} ${short}`.trim(), status, d.retryAfterMs, d.cause, d.retrySource);
 }
 
 function networkError(e: unknown, provider: string): ProviderCallError {
   const err = e as Error;
   const name = PROVIDERS[provider as ProviderId]?.name ?? provider;
-  if (err?.name === "AbortError" || err?.name === "TimeoutError") return new ProviderCallError("timeout", `${name}: tempo esgotado.`);
-  return new ProviderCallError("unavailable", `${name}: falha de rede (${scrubSecrets(err?.message ?? String(e)).slice(0, 160)}).`);
+  const d = diagnoseNetwork(e);
+  const detail = scrubSecrets(((err as { cause?: { message?: string } })?.cause?.message ?? err?.message ?? String(e)).slice(0, 160));
+  return new ProviderCallError(d.kind, `${name}: ${CAUSE_LABEL[d.cause].toLowerCase()}${d.code ? ` (${d.code})` : ""}: ${detail}.`, null, null, d.cause, null);
 }
 
 /** Gemini (endpoint compatível), Groq, OpenRouter e OpenAI. */
@@ -131,12 +127,14 @@ export class OpenAICompatAdapter implements ChatAdapter {
     try {
       data = await res.json();
     } catch {
-      throw new ProviderCallError("invalid", `${PROVIDERS[this.provider].name}: resposta não é JSON.`, res.status);
+      throw new ProviderCallError("invalid", `${PROVIDERS[this.provider].name}: resposta não é JSON.`, res.status, null, "invalid_response");
     }
     if (data.error) {
+      // Erro dentro de uma resposta 200 (OpenRouter faz isso): diagnostica pelo código informado.
       const msg = scrubSecrets(String(data.error.message ?? "erro"));
-      const kind = data.error.code === 429 || /rate|quota/i.test(msg) ? "quota" : "unavailable";
-      throw new ProviderCallError(kind, `${PROVIDERS[this.provider].name}: ${msg.slice(0, 200)}`, data.error.code ?? res.status);
+      const code = Number(data.error.code) || 500;
+      const d = diagnoseHttp(code >= 400 ? code : 500, res.headers, msg);
+      throw new ProviderCallError(d.kind, `${PROVIDERS[this.provider].name}: ${CAUSE_LABEL[d.cause].toLowerCase()}: ${msg.slice(0, 200)}`, code, d.retryAfterMs, d.cause, d.retrySource);
     }
     const text = data.choices?.[0]?.message?.content ?? "";
     if (!text.trim()) throw new ProviderCallError("invalid", `${PROVIDERS[this.provider].name}: resposta vazia.`, res.status);

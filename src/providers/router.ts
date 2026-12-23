@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { createAdapter, type ChatAdapter, type FetchFn } from "./adapters";
 import { PROVIDERS, type ProviderId, type RouteEntry } from "./catalog";
 import { ProviderRegistry, RateWaitTooLong, ResponseCache, trimContext } from "./control";
+import { CAUSE_LABEL, DAILY_PROBE_MS, estimateRetry } from "./diagnosis";
 import { priceFor, type LlmConfig, type Profile } from "./settings";
 import {
   ProviderCallError,
@@ -28,6 +29,7 @@ export interface LlmCallLog {
   model: string;
   status: "SUCCESS" | "ERROR" | "BLOCKED" | "SKIPPED";
   errorKind?: string | null;
+  errorCause?: string | null;
   httpStatus?: number | null;
   error?: string | null;
   isFallback: boolean;
@@ -45,7 +47,20 @@ export interface LlmCallLog {
 
 export interface CallLogger {
   log(entry: LlmCallLog): void;
-  health(provider: string, patch: { status: string; error?: string | null; ok?: boolean; cooldownUntil?: Date | null }): void;
+  health(provider: string, patch: HealthPatch): void;
+}
+
+export interface HealthPatch {
+  status: string;
+  error?: string | null;
+  ok?: boolean;
+  cooldownUntil?: Date | null;
+  cause?: string | null;
+  httpStatus?: number | null;
+  model?: string | null;
+  retryAt?: Date | null;
+  retrySource?: "provider" | "estimate" | null;
+  breakerKind?: string | null;
 }
 
 export const nullLogger: CallLogger = { log() {}, health() {} };
@@ -266,7 +281,7 @@ export class RouterProvider implements LLMProvider {
             }
           }
           log(c, { status: "SUCCESS", isFallback, retryIndex: retry, repair: repairDone, latencyMs, waitMs: slot.waitMs, inputTokens: r.inputTokens, outputTokens: r.outputTokens, costUsd, model: r.model });
-          this.logger.health(c.provider, { status: "ok", ok: true });
+          this.logger.health(c.provider, { status: "ok", ok: true, model: r.model });
           meta.provider = c.provider;
           meta.model = r.model;
           meta.errorKind = null;
@@ -277,13 +292,14 @@ export class RouterProvider implements LLMProvider {
           if (req.signal?.aborted) throw err; // tempo da tarefa esgotou: o motor trata
           const e = err instanceof ProviderCallError ? err : new ProviderCallError("unavailable", (err as Error).message);
           const latencyMs = reg.now() - t0;
-          log(c, { status: "ERROR", errorKind: e.kind, httpStatus: e.status, error: e.message.slice(0, 500), isFallback, retryIndex: retry, repair: repairDone, latencyMs, waitMs: slot.waitMs });
+          log(c, { status: "ERROR", errorKind: e.kind, errorCause: e.cause, httpStatus: e.status, error: e.message.slice(0, 500), isFallback, retryIndex: retry, repair: repairDone, latencyMs, waitMs: slot.waitMs });
+          const diag = { cause: e.cause, httpStatus: e.status, model: c.model };
           meta.errorKind = e.kind;
 
           if (e.kind === "auth" || e.kind === "model_not_found") {
             // Configuração errada: não tenta os outros em silêncio.
             reg.open(c.provider, 0, "misconfigured", e.message);
-            this.logger.health(c.provider, { status: "misconfigured", error: e.message });
+            this.logger.health(c.provider, { status: "misconfigured", error: e.message, ...diag, retryAt: null, retrySource: null, breakerKind: "misconfigured", cooldownUntil: null });
             throw new ProviderDecisionError("auth", e.message, c.provider, meta);
           }
           if (e.kind === "bad_request") {
@@ -298,11 +314,14 @@ export class RouterProvider implements LLMProvider {
               await reg.sleep(wait, req.signal);
               continue;
             }
-            const cool = wait ?? DEFAULT_COOLDOWN_MS;
-            reg.open(c.provider, cool, "quota", "sem cota no momento");
-            this.logger.health(c.provider, { status: "quota", error: e.message, cooldownUntil: new Date(reg.now() + cool) });
+            // Sem informação do provedor: estimativa (marcada como tal) e sonda periódica.
+            const est = wait === null ? estimateRetry(c.provider, e.cause, reg.now()) : null;
+            const cool = wait ?? (e.cause === "quota_daily" || e.cause === "credits_required" ? DAILY_PROBE_MS : DEFAULT_COOLDOWN_MS);
+            const label = e.cause === "quota_daily" ? "cota diária esgotada" : e.cause === "credits_required" ? "provedor pede crédito" : "limite por minuto";
+            reg.open(c.provider, cool, "quota", label);
+            this.logger.health(c.provider, { status: "quota", error: e.message, ...diag, cooldownUntil: new Date(reg.now() + cool), retryAt: new Date(wait !== null ? reg.now() + wait : (est ?? reg.now() + cool)), retrySource: wait !== null ? "provider" : "estimate", breakerKind: "quota" });
             retryAts.push(reg.now() + cool);
-            failures.push(`${def.name}: sem cota`);
+            failures.push(`${def.name}: ${label}`);
             break;
           }
           // indisponível / timeout: backoff curto e depois o próximo
@@ -315,10 +334,12 @@ export class RouterProvider implements LLMProvider {
             repairDone = true;
             continue;
           }
-          reg.open(c.provider, DEFAULT_COOLDOWN_MS, "down", e.kind === "timeout" ? "tempo esgotado" : "indisponível");
-          this.logger.health(c.provider, { status: "down", error: e.message, cooldownUntil: new Date(reg.now() + DEFAULT_COOLDOWN_MS) });
-          retryAts.push(reg.now() + DEFAULT_COOLDOWN_MS);
-          failures.push(`${def.name}: ${e.kind === "timeout" ? "tempo esgotado" : "indisponível"}`);
+          const downWait = e.retryAfterMs ?? DEFAULT_COOLDOWN_MS;
+          const why = CAUSE_LABEL[e.cause].toLowerCase();
+          reg.open(c.provider, downWait, "down", why);
+          this.logger.health(c.provider, { status: "down", error: e.message, ...diag, cooldownUntil: new Date(reg.now() + downWait), retryAt: new Date(reg.now() + downWait), retrySource: e.retryAfterMs !== null ? "provider" : "estimate", breakerKind: "down" });
+          retryAts.push(reg.now() + downWait);
+          failures.push(`${def.name}: ${why}`);
           break;
         }
       }
