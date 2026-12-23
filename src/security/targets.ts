@@ -12,6 +12,9 @@ import {
   ADDRESS_CLASS_LABEL,
   describePlan,
   dnsChangedALot,
+  dynamicMode,
+  isReservedHost,
+  pickCurrentTarget,
   ENVIRONMENT_LABEL,
   inWindow,
   isInternalHostname,
@@ -115,6 +118,12 @@ export interface TargetSnapshot {
   limits: { maxRps: number; maxConcurrency: number; windowStart: string | null; windowEnd: string | null; maxDurationMin: number };
   credential: string | null;
   ips: string[];
+  /** quando esses IPs foram resolvidos (ISO) e por quem (teste de conexão, confirmação, execução) */
+  ipsAt: string | null;
+  ipsSource: string | null;
+  /** o projeto não tem empresa: o relatório sai como "Empresa não informada" */
+  companyMissing: boolean;
+  repositoryId: string | null;
   isDemo: boolean;
 }
 
@@ -148,7 +157,11 @@ export function targetToDast(t: SecurityTarget): DastTarget {
   };
 }
 
-export function targetSnapshot(t: SecurityTarget, ctx: { company: string | null; project: string | null; ips?: string[] }): TargetSnapshot {
+/**
+ * Visão única de um alvo: card do painel, lista de alvos, confirmação da checagem
+ * e relatório leem daqui (mesma URL, IPs, horário da resolução, autorização e empresa).
+ */
+export function targetSnapshot(t: SecurityTarget, ctx: { company: string | null; project: string | null; ips?: string[]; ipsAt?: Date | null; ipsSource?: string | null }): TargetSnapshot {
   const a = authorizationState(t);
   return {
     targetId: t.id,
@@ -183,9 +196,15 @@ export function targetSnapshot(t: SecurityTarget, ctx: { company: string | null;
     limits: { maxRps: t.maxRps, maxConcurrency: t.maxConcurrency, windowStart: t.windowStart, windowEnd: t.windowEnd, maxDurationMin: t.maxDurationMin },
     credential: t.credentialRef ? `referência ${t.credentialRef} (valor nunca exibido)` : null,
     ips: ctx.ips ?? t.lastResolvedIps,
+    ipsAt: (ctx.ipsAt ?? t.lastResolvedAt)?.toISOString() ?? null,
+    ipsSource: ctx.ipsSource ?? t.lastResolvedSource ?? null,
+    companyMissing: !ctx.company,
+    repositoryId: t.repositoryId,
     isDemo: t.isDemo,
   };
 }
+
+const DEMO_REAL_TARGET = "O projeto de exemplo (simulação) só aceita alvos de exemplo (domínio .test, .example ou .invalid). Cadastre este alvo no projeto do sistema dele (ou crie um projeto novo).";
 
 export class SecurityTargets {
   constructor(private readonly db: PrismaClient) {}
@@ -215,8 +234,8 @@ export class SecurityTargets {
 
   /** Primeiro alvo ativo e autorizado do projeto (portão da entrega e agendas novas). */
   async defaultTarget(repositoryId: string, requireAuth = true) {
-    const list = await this.db.securityTarget.findMany({ where: { repositoryId, archivedAt: null, enabled: true }, orderBy: { createdAt: "asc" } });
-    return (requireAuth ? list.find((t) => authorizationState(t).valid) : list[0]) ?? null;
+    const list = await this.db.securityTarget.findMany({ where: { repositoryId, archivedAt: null }, orderBy: { createdAt: "asc" } });
+    return pickCurrentTarget(list, { requireAuth });
   }
 
   // ------------------------------------------------------------ escrita
@@ -297,6 +316,7 @@ export class SecurityTargets {
     const repo = await this.db.repository.findUnique({ where: { id: f.repositoryId } });
     if (!repo) throw new TargetError("Projeto não encontrado.");
     const { n, data } = this.parse(f);
+    if (repo.isDemo && !isReservedHost(n.host)) throw new TargetError(DEMO_REAL_TARGET);
     const auth = f.authorization ? this.validateAuthorization(f.authorization, f.environment) : null;
     if (f.confirmInternal && !actor.isAdmin) throw new TargetError("Só um administrador confirma alvo interno.");
     const internal = f.environment === "INTERNAL" && f.confirmInternal && actor.isAdmin ? { internalConfirmedBy: actor.email, internalConfirmedAt: new Date() } : {};
@@ -305,7 +325,7 @@ export class SecurityTargets {
     await this.setCompany(repo.id, f.companyName);
     const t = existing
       ? await this.db.securityTarget.update({ where: { id: existing.id }, data: { ...data, ...(auth ?? {}), ...internal, archivedAt: null, enabled: true } })
-      : await this.db.securityTarget.create({ data: { repositoryId: repo.id, ...data, ...(auth ?? {}), ...internal, createdBy: actor.email, isDemo: repo.isDemo && /\.(test|example|invalid)$/.test(n.host) } });
+      : await this.db.securityTarget.create({ data: { repositoryId: repo.id, ...data, ...(auth ?? {}), ...internal, createdBy: actor.email, isDemo: repo.isDemo && isReservedHost(n.host) } });
     await this.audit(t.id, existing ? "restored" : "created", actor.email, { url: t.url, kind: t.kind, environment: t.environment, notes: n.notes });
     if (auth) await this.audit(t.id, "authorized", actor.email, { authorizedBy: auth.authorizedBy, authorizedAt: auth.authorizedAt, expiresAt: auth.authorizationExpiresAt });
     if (internal.internalConfirmedBy) await this.audit(t.id, "internal_confirmed", actor.email);
@@ -340,6 +360,10 @@ export class SecurityTargets {
       credentialRef: f.credentialRef !== undefined ? f.credentialRef : cur.credentialRef,
     };
     const { data } = this.parse(merged);
+    if (cur.repositoryId && !isReservedHost(data.host)) {
+      const repo = await this.db.repository.findUnique({ where: { id: cur.repositoryId }, select: { isDemo: true } });
+      if (repo?.isDemo || cur.isDemo) throw new TargetError(DEMO_REAL_TARGET);
+    }
     const hostChanged = data.host !== cur.host || data.port !== cur.port || data.protocol !== cur.protocol;
     const envChanged = data.environment !== cur.environment;
     const reset: Prisma.SecurityTargetUpdateInput = {};
@@ -401,7 +425,7 @@ export class SecurityTargets {
     await this.db.securityTargetResolution.create({ data: { targetId: t.id, ips, changed, note, source } });
     await this.db.securityTarget.update({
       where: { id: t.id },
-      data: { lastResolvedIps: ips, ...(t.expectedIps.length || !ips.length ? {} : { expectedIps: ips }) },
+      data: { lastResolvedIps: ips, lastResolvedAt: new Date(), lastResolvedSource: source.slice(0, 60), ...(t.expectedIps.length || !ips.length ? {} : { expectedIps: ips }) },
     });
     if (changed) {
       await this.db.securityAlert.upsert({
@@ -422,10 +446,15 @@ export class SecurityTargets {
 
   /** "Testar conexão": DNS, IPs, TLS e UMA requisição leve e identificável. Não é o teste de segurança. */
   async check(id: string, actor: Actor, opts: { simulate: boolean }): Promise<ConnectionCheck> {
-    const t = await this.db.securityTarget.findUniqueOrThrow({ where: { id } });
+    const t = await this.db.securityTarget.findUniqueOrThrow({ where: { id }, include: { repository: { select: { isDemo: true } } } });
+    // "Testar conexão" não é simulação: em alvo real é sempre uma requisição real (ou nada).
+    const dm = dynamicMode({ simulate: false, host: t.host, targetIsDemo: t.isDemo, repoIsDemo: !!t.repository?.isDemo });
+    void opts;
     const base: ConnectionCheck = { at: new Date().toISOString(), ok: false, simulated: false, url: t.url, ips: [], pinnedIp: null, blocked: [], status: null, ms: null, tls: null, redirect: null, dnsChanged: false, error: null, note: "" };
     let r: ConnectionCheck;
-    if (t.isDemo || (opts.simulate && /\.(test|example|invalid)$/.test(t.host))) {
+    if (dm.mode === "blocked") {
+      r = { ...base, error: `Nada enviado: ${dm.reason}.` };
+    } else if (dm.mode === "simulate") {
       r = { ...base, ok: true, simulated: true, ips: [{ ip: "192.0.2.10", cls: "simulação" }], pinnedIp: "192.0.2.10", status: 200, ms: 42, tls: t.protocol === "https" ? { protocol: "TLSv1.3", authorized: true, daysLeft: 60, issuer: "Exemplo" } : null, note: "Simulação: nenhuma requisição real foi feita (alvo de exemplo)." };
     } else {
       const res = await resolveHost(t.host);
@@ -469,18 +498,21 @@ export class SecurityTargets {
 
   /** Dados da tela de confirmação: alvo, IPs agora, autorização, janela, o que roda e o que bloqueia. */
   async preflight(id: string, opts: { simulate: boolean }) {
-    const t = await this.db.securityTarget.findUniqueOrThrow({ where: { id }, include: { repository: { include: { company: true } } } });
+    let t = await this.db.securityTarget.findUniqueOrThrow({ where: { id }, include: { repository: { include: { company: true } } } });
     const auth = authorizationState(t);
+    const dm = dynamicMode({ simulate: opts.simulate, host: t.host, targetIsDemo: t.isDemo, repoIsDemo: !!t.repository?.isDemo });
     const blockers: string[] = [];
     const warnings: string[] = [];
     if (t.archivedAt || !t.enabled) blockers.push("Alvo desativado.");
     if (!auth.valid) blockers.push(`Teste dinâmico bloqueado: ${auth.label}. Registre a autorização (quem autorizou, data e validade).`);
     if (t.environment === "INTERNAL" && !t.internalConfirmedBy) blockers.push("Alvo interno ainda não confirmado por um administrador.");
     let ips: string[] = [];
-    if (t.isDemo || (opts.simulate && /\.(test|example|invalid)$/.test(t.host))) {
+    let ipsAt: Date | null = null;
+    if (dm.mode === "simulate") {
       ips = ["192.0.2.10"];
       warnings.push("Simulação: o alvo de exemplo não recebe tráfego real.");
     } else {
+      // Só consulta DNS (nenhum tráfego ao alvo) e registra no histórico e no card: IPs + horário.
       const r = await resolveHost(t.host);
       ips = r.ips;
       if (!ips.length) blockers.push(`DNS não resolveu: ${r.error ?? "sem resposta"}.`);
@@ -488,15 +520,20 @@ export class SecurityTargets {
         const pol = addressPolicy(ips, t);
         if (!pol.ok) blockers.push(`Destino bloqueado: ${pol.blocked.map((b) => `${b.ip} (${b.reason})`).join("; ")}.`);
         if (dnsChangedALot(t.expectedIps.length ? t.expectedIps : t.lastResolvedIps, ips)) warnings.push(`O DNS mudou em relação ao esperado (${(t.expectedIps.length ? t.expectedIps : t.lastResolvedIps).join(", ")} → ${ips.join(", ")}). Confirme antes de rodar.`);
+        await this.recordResolution(t, ips, "confirmação da checagem");
+        ipsAt = new Date();
+        t = { ...t, lastResolvedIps: ips, lastResolvedAt: ipsAt, lastResolvedSource: "confirmação da checagem" };
       }
+      if (dm.mode === "blocked") blockers.push(`Teste dinâmico bloqueado: ${dm.reason}.`);
     }
+    if (!t.repository?.company) warnings.push("O projeto não tem empresa cadastrada: o relatório sairá como “Empresa não informada”. Informe a empresa no cadastro do alvo.");
     if (!inWindow(t.windowStart, t.windowEnd)) warnings.push(`Fora da janela permitida (${t.windowStart}–${t.windowEnd}, horário de Brasília): as fases dinâmicas serão puladas; só o código roda.`);
     const profiles = (["quick", "full", "release", "code"] as ScanProfile[]).map((p) => {
       const kind = p === "release" ? "RELEASE" : "MANUAL";
       return { profile: p, label: PROFILE_LABEL[p], phases: phasePlan(kind, p, t), steps: describePlan(kind, p, t) };
     });
     return {
-      target: targetSnapshot(t, { company: t.repository?.company?.name ?? null, project: t.repository?.name ?? null, ips }),
+      target: targetSnapshot(t, { company: t.repository?.company?.name ?? null, project: t.repository?.name ?? null, ips, ipsAt: dm.mode === "simulate" ? null : ipsAt }),
       repositoryId: t.repositoryId,
       authorization: auth,
       blockers,

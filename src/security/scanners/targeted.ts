@@ -13,6 +13,7 @@ import {
   inScope,
   inWindow,
   ipVersion,
+  isReservedHost,
   PHASE_LABEL,
   type PhaseKey,
   type ScopeLike,
@@ -116,6 +117,14 @@ export async function runTargetedDast(t: DastTarget, phases: PhaseKey[], hooks: 
 
   // ------------------------------------------------------------ simulação
   if (opts.simulate || t.isDemo) {
+    // Simulação só existe para domínio reservado (.test, .example...). Alvo real nunca é imitado.
+    if (!isReservedHost(t.host)) {
+      out.blocked = "simulação recusada: o alvo é real (só domínios de exemplo são simulados)";
+      out.log.push(`Testes dinâmicos não rodaram: ${out.blocked}.`);
+      out.tools.push(tool("skipped", 0, out.blocked, 0));
+      await skipRest(0, "skipped", out.blocked);
+      return out;
+    }
     return simulate(t, dyn, hooks, out);
   }
 

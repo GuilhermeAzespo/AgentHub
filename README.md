@@ -316,6 +316,14 @@ Cada agenda aponta para um **alvo** (seletor na própria agenda). Sem alvo, só 
 - **Histórico e auditoria:** o **histórico de DNS** avisa quando os IPs mudam muito. A **auditoria** registra quem criou, editou, autorizou, testou, iniciou e interrompeu.
 - **Arquivar** nunca apaga histórico.
 
+**Simulação isolada**
+
+- Só domínios reservados (`.test`, `.example`, `.invalid`) são alvos de exemplo. Eles são **sempre** simulados e nunca recebem tráfego real.
+- Em modo simulação (sem provedor de IA real), um **alvo real não é simulado nem testado**: as fases dinâmicas ficam de fora, com o motivo, e só o código roda. Nenhum achado "de mentira" sai em nome de um sistema de verdade.
+- O projeto de exemplo só aceita alvos de exemplo. Se houver um alvo real dentro dele (ex.: `financas.azespo.com.br`), o boot o move para um projeto próprio (**Finanças (Azespo)**, empresa **Azespo**). Vão junto a autorização, as agendas com a última execução, as execuções, os achados do alvo, os avisos, o histórico de DNS e a auditoria. Achados simulados atribuídos ao alvo real são descartados com justificativa. A operação é idempotente.
+
+**Dados do alvo, de uma fonte só:** o card do painel, a lista de alvos, a confirmação da checagem e o relatório usam a mesma visão do alvo (URL, IPs, horário e origem da resolução, autorização e empresa). O "alvo atual" segue a mesma regra no painel, no portão e nas agendas. A confirmação da checagem consulta só o DNS e registra os IPs com o horário, que passam a aparecer no card. Projeto sem empresa mostra **Informar empresa** ali mesmo.
+
 **Checagem direcionada:** o botão **Rodar checagem** (por projeto ou no alvo) abre uma confirmação com:
 
 - empresa/projeto, alvo, IPs resolvidos agora, ambiente e validade da autorização;

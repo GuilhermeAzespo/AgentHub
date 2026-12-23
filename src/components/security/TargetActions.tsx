@@ -5,6 +5,7 @@
 // só o NOME de uma variável do servidor (SECURITY_CRED_*).
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { Dialog } from "@/components/Dialog";
 import {
   ENVIRONMENT_LABEL,
   normalizeTarget,
@@ -589,6 +590,57 @@ export function CheckConnection({ id }: { id: string }) {
   );
 }
 
+/** "Empresa não informada": ação para informar ali mesmo (vale para o card, a confirmação e o relatório). */
+export function CompanyMissing({ repoId }: { repoId: string; targetId?: string | null }) {
+  const a = useAction();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-amber-200">Empresa não informada: o relatório sai sem o nome da empresa.</span>
+      {open ? (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void a.run(() => send(`/api/security/projects/${repoId}/company`, "POST", { name }));
+          }}
+        >
+          <input className="input !w-48 !py-1 text-xs" placeholder="Nome da empresa" value={name} onChange={(e) => setName(e.target.value)} aria-label="Nome da empresa" autoFocus />
+          <button className="btn-primary !px-3 !py-1 text-xs" disabled={a.busy || name.trim().length < 2}>
+            {a.busy ? "Salvando…" : "Salvar"}
+          </button>
+          <button type="button" className="btn-ghost !px-2 !py-1 text-xs" onClick={() => setOpen(false)}>
+            Cancelar
+          </button>
+        </form>
+      ) : (
+        <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => setOpen(true)}>
+          Informar empresa
+        </button>
+      )}
+      {a.error && <span className="text-rose-300">{a.error}</span>}
+    </div>
+  );
+}
+
+/** IPs do alvo com o horário e a origem da resolução (mesma informação no card e na confirmação). */
+export function TargetIps({ view }: { view: { ips: string[]; ipsAt: string | null; ipsSource: string | null; isDemo: boolean } }) {
+  return (
+    <span className="block w-full text-xs text-slate-400">
+      IPs: <span className="font-mono">{view.ips.join(", ") || "ainda não resolvido"}</span>
+      {view.ipsAt && (
+        <span className="text-slate-500">
+          {" "}
+          · resolvido em {new Date(view.ipsAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })}
+          {view.ipsSource ? ` (${view.ipsSource})` : ""}
+        </span>
+      )}
+      {view.isDemo && <span className="text-amber-300"> · simulação (IP de exemplo)</span>}
+    </span>
+  );
+}
+
 export function DemoTargetButton() {
   const a = useAction();
   return (
@@ -612,6 +664,9 @@ interface Preflight {
     url: string;
     environmentLabel: string;
     ips: string[];
+    ipsAt: string | null;
+    ipsSource: string | null;
+    companyMissing: boolean;
     authorization: { by: string | null; expiresAt: string | null; label: string };
     limits: { maxRps: number; maxConcurrency: number; windowStart: string | null; windowEnd: string | null; maxDurationMin: number };
     excludePaths: string[];
@@ -662,18 +717,30 @@ export function RunTargetedScan({ targetId, repositoryId, label = "Rodar checage
       <button className={compact ? "btn-ghost" : "btn-primary"} onClick={() => void openDialog()}>
         {label}
       </button>
-      {open && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="run-title" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
-          <div className="card card-pad max-h-[90vh] w-full max-w-2xl overflow-y-auto">
-            <h2 id="run-title" className="font-display text-lg font-semibold text-white">
-              Confirmar checagem de segurança
-            </h2>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        dismissible={!a.busy || !pf}
+        title="Confirmar checagem de segurança"
+        footer={
+          <>
+            <button className="btn-primary" disabled={a.busy || blocked || (!!targetId && !pf && profile !== "code")} onClick={() => void start()}>
+              {a.busy && pf ? "Iniciando…" : "Iniciar checagem"}
+            </button>
+            <button className="btn-ghost" onClick={() => setOpen(false)}>
+              Cancelar
+            </button>
+            {a.error && <span className="text-xs text-rose-300" role="alert">{a.error}</span>}
+          </>
+        }
+      >
             {targetId && !pf && !a.error && <p className="mt-3 text-sm text-slate-400">Resolvendo DNS e conferindo a autorização…</p>}
             {pf && (
               <dl className="mt-4 grid grid-cols-[auto,1fr] gap-x-4 gap-y-1.5 text-sm">
                 <dt className="text-slate-500">Empresa / projeto</dt>
                 <dd className="text-slate-200">
-                  {pf.target.company ?? "—"} · {pf.target.project ?? "—"}
+                  {pf.target.company ?? "Empresa não informada"} · {pf.target.project ?? "—"}
+                  {pf.target.companyMissing && !pf.target.isDemo && <CompanyMissing repoId={pf.repositoryId} />}
                 </dd>
                 <dt className="text-slate-500">Alvo</dt>
                 <dd>
@@ -681,7 +748,9 @@ export function RunTargetedScan({ targetId, repositoryId, label = "Rodar checage
                   {pf.target.isDemo && <span className="ml-2 text-xs text-amber-300">SIMULAÇÃO</span>}
                 </dd>
                 <dt className="text-slate-500">IPs agora</dt>
-                <dd className="font-mono text-xs text-slate-300">{pf.target.ips.join(", ") || "—"}</dd>
+                <dd>
+                  <TargetIps view={pf.target} />
+                </dd>
                 <dt className="text-slate-500">Ambiente</dt>
                 <dd className="text-slate-200">{pf.target.environmentLabel}</dd>
                 <dt className="text-slate-500">Autorização</dt>
@@ -741,19 +810,7 @@ export function RunTargetedScan({ targetId, repositoryId, label = "Rodar checage
               </ul>
             )}
             <p className="mt-4 text-[11px] text-slate-500">Todo o tráfego usa o User-Agent “AgentHub-Security/1.0”, fica dentro do escopo e dos limites, e não segue redirecionamento para outro domínio. Você pode interromper a qualquer momento na tela da execução.</p>
-
-            <div className="mt-5 flex flex-wrap items-center gap-2">
-              <button className="btn-primary" disabled={a.busy || blocked || (!!targetId && !pf && profile !== "code")} onClick={() => void start()}>
-                {a.busy ? "Iniciando…" : "Iniciar checagem"}
-              </button>
-              <button className="btn-ghost" onClick={() => setOpen(false)}>
-                Cancelar
-              </button>
-              {a.error && <span className="text-xs text-rose-300" role="alert">{a.error}</span>}
-            </div>
-          </div>
-        </div>
-      )}
+      </Dialog>
     </>
   );
 }

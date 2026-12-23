@@ -1023,13 +1023,16 @@ model SecurityTarget {
   credentialRef String?
 
   /// IPs esperados (base para o alerta de mudança de DNS)
-  expectedIps     String[]  @default([])
-  lastResolvedIps String[]  @default([])
-  lastCheckedAt   DateTime?
+  expectedIps        String[]  @default([])
+  lastResolvedIps    String[]  @default([])
+  /// quando lastResolvedIps foi resolvido e por quem (teste de conexão, confirmação, execução)
+  lastResolvedAt     DateTime?
+  lastResolvedSource String?
+  lastCheckedAt      DateTime?
   /// resultado do último "Testar conexão"
-  lastCheck       Json?
+  lastCheck          Json?
   /// alvo de exemplo do modo simulação (nunca recebe tráfego real)
-  isDemo          Boolean   @default(false)
+  isDemo             Boolean   @default(false)
 
   resolutions SecurityTargetResolution[]
   audits      SecurityTargetAudit[]

@@ -251,12 +251,24 @@ const resp = (o: Partial<net.PinnedResponse> = {}): net.PinnedResponse =>
 describe("DAST direcionado", () => {
   it("simulação: não faz requisição real e marca os achados como simulados", async () => {
     const { h, seen } = hooks();
-    const r = await runTargetedDast(target({ isDemo: true }), ["dns", "tls_headers", "surface"], h, { simulate: true });
+    const r = await runTargetedDast(target({ isDemo: true, host: "app.exemplo.test", value: "app.exemplo.test", url: "https://app.exemplo.test/" }), ["dns", "tls_headers", "surface"], h, { simulate: true });
     expect(net.resolveHost).not.toHaveBeenCalled();
     expect(net.pinnedRequest).not.toHaveBeenCalled();
     expect(r.findings.length).toBeGreaterThan(0);
     expect(r.findings.every((f) => /simulad/i.test(f.title))).toBe(true);
     expect(seen.filter((s) => s.status === "done").map((s) => s.key)).toEqual(["dns", "tls_headers", "surface"]);
+  });
+
+  it("simulação recusada em alvo real: nada simulado, nada enviado", async () => {
+    vi.mocked(net.resolveHost).mockClear();
+    vi.mocked(net.pinnedRequest).mockClear();
+    const { h, seen } = hooks();
+    const r = await runTargetedDast(target(), ["dns", "tls_headers", "surface"], h, { simulate: true });
+    expect(r.findings).toHaveLength(0);
+    expect(r.blocked).toMatch(/simulação recusada/);
+    expect(net.resolveHost).not.toHaveBeenCalled();
+    expect(net.pinnedRequest).not.toHaveBeenCalled();
+    expect(seen.every((s) => s.status === "skipped")).toBe(true);
   });
 
   it("bloqueia destino privado sem enviar requisição", async () => {

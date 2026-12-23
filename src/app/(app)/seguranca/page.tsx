@@ -3,7 +3,7 @@ import { AutoRefresh } from "@/components/AutoRefresh";
 import { Badge, Card, Empty, PageHeader, SectionTitle, dateTime } from "@/components/ui";
 import { AuthBadge, FindingRow, ScanStatusBadge, SecurityTabs, SimBadge, Trend, scanKindLabel, scoreTone } from "@/components/security/bits";
 import { AckAlert, ScheduleEditor } from "@/components/security/SecurityActions";
-import { RunTargetedScan, ScheduleTargetSelect } from "@/components/security/TargetActions";
+import { CompanyMissing, RunTargetedScan, ScheduleTargetSelect, TargetIps } from "@/components/security/TargetActions";
 import { listFindings, openSecurityAlerts, recentScans, securityOverview, securityOwners } from "@/security/queries";
 import { describeSchedule, formatSP, FREQUENCY_LABEL, type Frequency } from "@/security/schedule";
 import { SEVERITY_LABEL, STATUS_LABEL, type Severity } from "@/security/types";
@@ -89,6 +89,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                     {o.company ? <span className="text-slate-300">{o.company} · </span> : null}
                     {o.repo.name}
                   </div>
+                  {o.companyMissing && <CompanyMissing targetId={o.currentTarget?.id ?? null} repoId={o.repo.id} />}
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                     {o.blocking ? <Badge tone="border-rose-400/50 text-rose-200">bloqueado: {o.blocking} crítico/alto</Badge> : <Badge tone="border-emerald-400/40 text-emerald-300">sem bloqueio</Badge>}
                     {o.accepted > 0 && <Badge tone="border-amber-400/40 text-amber-200">{o.accepted} risco(s) aceito(s)</Badge>}
@@ -107,10 +108,11 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                   {o.currentTarget ? (
                     <span className="flex flex-wrap items-center gap-2">
                       <Link className="break-all font-mono text-xs text-cyan-300 hover:underline" href={`/seguranca/alvos/${o.currentTarget.id}`}>
-                        {o.currentTarget.url}
+                        {o.currentTarget.view.url}
                       </Link>
                       <AuthBadge state={o.currentTarget.auth.state} label={o.currentTarget.auth.label} />
                       {o.targets.length > 1 && <span className="text-xs text-slate-500">+{o.targets.length - 1} alvo(s)</span>}
+                      <TargetIps view={o.currentTarget.view} />
                     </span>
                   ) : (
                     <span className="text-xs text-slate-400">

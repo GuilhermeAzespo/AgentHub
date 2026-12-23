@@ -574,3 +574,63 @@ export function slugify(s: string): string {
       .slice(0, 60) || "alvo"
   );
 }
+
+// ------------------------------------------------------------------ simulação isolada
+
+/** Domínios reservados (RFC 2606/6761): nunca existem na internet. Só eles são "alvo de exemplo". */
+export function isReservedHost(host: string): boolean {
+  return /(^|\.)(test|example|invalid|localhost)$/i.test(host.trim().replace(/\.$/, "")) || /^example\.(com|net|org)$/i.test(host.trim());
+}
+
+export type DynamicMode = { mode: "simulate" } | { mode: "real" } | { mode: "blocked"; reason: string };
+
+/**
+ * Como o teste dinâmico pode rodar neste alvo. Regras:
+ *  - alvo de exemplo (domínio reservado) é SEMPRE simulado: nunca recebe tráfego real;
+ *  - em modo simulação, alvo real não é simulado (nada de achado de mentira em nome
+ *    de um sistema de verdade) nem testado: as fases dinâmicas ficam de fora;
+ *  - projeto de exemplo nunca testa alvo real;
+ *  - alvo marcado como exemplo com host real é inconsistente: bloqueado.
+ */
+export function dynamicMode(p: { simulate: boolean; host: string; targetIsDemo: boolean; repoIsDemo: boolean }): DynamicMode {
+  const reserved = isReservedHost(p.host);
+  if (reserved) return { mode: "simulate" };
+  if (p.targetIsDemo) return { mode: "blocked", reason: "alvo marcado como exemplo, mas o host é real: nenhum teste roda até corrigir o cadastro" };
+  if (p.repoIsDemo) return { mode: "blocked", reason: "o projeto de exemplo (simulação) não testa alvo real: mova o alvo para o projeto dele" };
+  if (p.simulate) return { mode: "blocked", reason: "modo simulação: alvo real não é simulado nem testado (só o código roda). Configure um provedor de IA para o teste real" };
+  return { mode: "real" };
+}
+
+const PT_WORDS: Record<string, string> = {
+  financas: "Finanças", servicos: "Serviços", gestao: "Gestão", cobranca: "Cobrança", seguranca: "Segurança", publico: "Público", saude: "Saúde",
+  educacao: "Educação", logistica: "Logística", credito: "Crédito", juridico: "Jurídico", administracao: "Administração", informacoes: "Informações", portal: "Portal",
+};
+const SUFFIX_2ND = new Set(["com", "net", "org", "gov", "edu", "co", "ind", "adv", "eng", "med", "art", "blog", "app"]);
+const title = (s: string) => PT_WORDS[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+
+/**
+ * Nome do projeto e da empresa a partir do host de um alvo real
+ * (ex.: financas.azespo.com.br → "Finanças (Azespo)", empresa "Azespo").
+ */
+export function projectNameForHost(host: string): { project: string; company: string } {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  if (ipVersion(h)) return { project: `Alvo ${h}`, company: "Empresa não informada" };
+  const labels = h.split(".").filter(Boolean);
+  if (labels.length > 1) labels.pop(); // TLD
+  if (labels.length > 1 && SUFFIX_2ND.has(labels[labels.length - 1])) labels.pop(); // com.br, co.uk...
+  const org = labels[labels.length - 1] ?? h;
+  const sub = labels.length > 1 ? labels[0] : null;
+  const company = title(org);
+  return { project: sub && sub !== "www" ? `${title(sub)} (${company})` : company, company };
+}
+
+/**
+ * Alvo atual de um projeto (mesma regra no painel, no portão da entrega e nas agendas):
+ * o primeiro ativo e autorizado; sem autorização válida, o primeiro ativo (para mostrar
+ * o que falta), a menos que requireAuth.
+ */
+export function pickCurrentTarget<T extends AuthorizationLike & { enabled: boolean; archivedAt: Date | null; createdAt: Date }>(list: T[], opts: { requireAuth?: boolean; now?: Date } = {}): T | null {
+  const active = list.filter((t) => t.enabled && !t.archivedAt).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  const valid = active.find((t) => authorizationState(t, opts.now).valid);
+  return valid ?? (opts.requireAuth ? null : (active[0] ?? null));
+}

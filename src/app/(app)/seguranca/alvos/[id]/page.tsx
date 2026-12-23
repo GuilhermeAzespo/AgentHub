@@ -146,6 +146,7 @@ export default async function TargetPage({ params }: { params: Promise<{ id: str
             IPs esperados: <span className="font-mono text-xs">{t.expectedIps.join(", ") || "—"}</span>
             <br />
             Últimos IPs: <span className="font-mono text-xs">{t.lastResolvedIps.join(", ") || "—"}</span>
+            {t.lastResolvedAt && <span className="text-xs text-slate-500"> · resolvido em {formatSP(t.lastResolvedAt)}{t.lastResolvedSource ? ` (${t.lastResolvedSource})` : ""}</span>}
           </div>
           {lastCheck && (
             <div className="mt-2 text-xs text-slate-500">

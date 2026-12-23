@@ -16,7 +16,10 @@ export async function register() {
       // Achados de segurança duplicados de varreduras antigas viram um só (idempotente).
       void (async () => {
         try {
-          const [{ prisma }, { dedupeFindings }] = await Promise.all([import("./persistence/db"), import("./security/dedupe")]);
+          const [{ prisma }, { dedupeFindings }, { isolateDemoTargets }] = await Promise.all([import("./persistence/db"), import("./security/dedupe"), import("./security/isolation")]);
+          // Alvo real dentro do projeto de exemplo vai para o projeto dele (com histórico).
+          const iso = await isolateDemoTargets(prisma);
+          for (const m of iso.moved) console.log(`[seguranca] alvo ${m.host}: "${m.from}" → "${m.to}" (${m.scans} execução(ões), ${m.schedules} agenda(s), ${m.findings} achado(s), ${m.discarded} simulado(s) descartado(s))`);
           const r = await dedupeFindings(prisma);
           if (r.merged || r.alertsClosed) console.log(`[seguranca] deduplicação: ${r.merged} achado(s) mesclado(s), ${r.alertsClosed} aviso(s) repetido(s) encerrado(s)`);
         } catch (e) {

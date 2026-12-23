@@ -2,12 +2,13 @@ import Link from "next/link";
 import { requireUser } from "@/auth/guard";
 import { Badge, Card, Empty, PageHeader } from "@/components/ui";
 import { AuthBadge, SecurityTabs, SimBadge } from "@/components/security/bits";
-import { CheckConnection, DemoTargetButton, NewTarget, RunTargetedScan } from "@/components/security/TargetActions";
+import { CheckConnection, CompanyMissing, DemoTargetButton, NewTarget, RunTargetedScan, TargetIps } from "@/components/security/TargetActions";
 import { getSecurityService } from "@/lib/runtime";
 import { prisma } from "@/persistence/db";
 import { formatSP } from "@/security/schedule";
 import { simulationMode } from "@/security/runner";
 import { authorizationState, ENVIRONMENT_LABEL, TARGET_KIND_LABEL } from "@/security/target";
+import { targetSnapshot } from "@/security/targets";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +25,10 @@ export default async function TargetsPage({ searchParams }: { searchParams: Prom
   const hasDemoTarget = targets.some((t) => t.isDemo);
 
   // Agrupa por empresa → projeto.
-  const groups = new Map<string, { company: string; project: string; repoId: string; items: typeof targets }>();
+  const groups = new Map<string, { company: string; companyMissing: boolean; isDemo: boolean; project: string; repoId: string; items: typeof targets }>();
   for (const t of targets) {
     const key = t.repositoryId ?? "-";
-    const g = groups.get(key) ?? { company: t.repository?.company?.name ?? "Empresa não informada", project: t.repository?.name ?? "—", repoId: key, items: [] };
+    const g = groups.get(key) ?? { company: t.repository?.company?.name ?? "Empresa não informada", companyMissing: !t.repository?.company, isDemo: !!t.repository?.isDemo, project: t.repository?.name ?? "—", repoId: key, items: [] };
     g.items.push(t);
     groups.set(key, g);
   }
@@ -55,6 +56,7 @@ export default async function TargetsPage({ searchParams }: { searchParams: Prom
               <h2 className="mb-2 text-sm text-slate-400">
                 <span className="font-semibold text-slate-200">{g.company}</span> · {g.project}
               </h2>
+              {g.companyMissing && !g.isDemo && g.repoId !== "-" && <CompanyMissing repoId={g.repoId} />}
               <div className="grid gap-3 xl:grid-cols-2">
                 {g.items.map((t) => {
                   const auth = authorizationState(t);
@@ -81,9 +83,9 @@ export default async function TargetsPage({ searchParams }: { searchParams: Prom
                         {internalPending && <Badge tone="border-amber-400/40 text-amber-200">interno: falta confirmação do admin</Badge>}
                       </div>
                       <div className="mt-2 text-xs text-slate-400">
-                        IPs: <span className="font-mono">{t.lastResolvedIps.join(", ") || "ainda não resolvido"}</span>
-                        {t.lastCheckedAt && <span className="text-slate-500"> · última conexão {formatSP(t.lastCheckedAt)}</span>}
-                        <span className="text-slate-500"> · {scheds} agenda(s)</span>
+                        <TargetIps view={targetSnapshot(t, { company: t.repository?.company?.name ?? null, project: t.repository?.name ?? null })} />
+                        {t.lastCheckedAt && <span className="text-slate-500">última conexão {formatSP(t.lastCheckedAt)} · </span>}
+                        <span className="text-slate-500">{scheds} agenda(s)</span>
                       </div>
                       <div className="mt-3 flex flex-wrap items-start gap-2 border-t border-white/[0.06] pt-3">
                         <CheckConnection id={t.id} />

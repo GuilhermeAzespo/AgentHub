@@ -1,7 +1,8 @@
 // Consultas das telas de segurança. SOMENTE NO SERVIDOR.
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/persistence/db";
-import { authorizationState } from "./target";
+import { authorizationState, pickCurrentTarget } from "./target";
+import { targetSnapshot } from "./targets";
 import { countBySeverity, effectiveStatus, isActive, isBlocking, securityScore, SEVERITY_RANK, type FindingStatus, type Severity } from "./types";
 
 const OPEN_STATUSES: FindingStatus[] = ["OPEN", "IN_FIX", "AWAITING_RETEST", "RISK_ACCEPTED"];
@@ -102,12 +103,12 @@ export async function securityOverview() {
       schedules: r.securitySchedules,
       targets: r.securityTargets.map((t) => ({ ...t, auth: authorizationState(t, now) })),
       company: r.company?.name ?? null,
-      /** alvo atual: o primeiro ativo e autorizado; se não houver, o primeiro ativo */
+      /** alvo atual (mesma regra do portão e das agendas) na visão única do alvo */
       currentTarget: (() => {
-        const list = r.securityTargets.filter((t) => t.enabled);
-        const t = list.find((x) => authorizationState(x, now).valid) ?? list[0] ?? null;
-        return t ? { ...t, auth: authorizationState(t, now) } : null;
+        const t = pickCurrentTarget(r.securityTargets, { now });
+        return t ? { id: t.id, auth: authorizationState(t, now), view: targetSnapshot(t, { company: r.company?.name ?? null, project: r.name }) } : null;
       })(),
+      companyMissing: !r.company,
       /** as 3 recomendações mais urgentes (bloqueantes primeiro, depois severidade e prazo) */
       urgent: urgentRecommendations(mine, now),
       lastFinished: r.securityScans.find((s) => s.status !== "RUNNING") ?? null,

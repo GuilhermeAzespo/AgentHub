@@ -14,7 +14,7 @@ import { DEFAULT_SCHEDULES, nextRunAt, type ScheduleSpec } from "./schedule";
 import { EXTERNAL_TOOLS, hasTool } from "./scanners/external";
 import { runTargetedDast, type DastHooks, type DastResult, type PhaseStatus } from "./scanners/targeted";
 import { findingFingerprint } from "./fingerprint";
-import { authorizationState, DYNAMIC_PHASES, PHASE_LABEL, phasePlan, type PhaseKey, type ScanProfile } from "./target";
+import { authorizationState, DYNAMIC_PHASES, dynamicMode, PHASE_LABEL, phasePlan, type PhaseKey, type ScanProfile } from "./target";
 import { SecurityTargets, targetSnapshot, targetToDast } from "./targets";
 
 import { phasesOf, type ScanPhase } from "./phases";
@@ -176,19 +176,20 @@ export class PrismaSecurity implements SecurityPort {
       const t = scan.target;
       if (t && dyn.length) {
         const auth = authorizationState(t);
-        const why = t.archivedAt || !t.enabled ? "alvo desativado" : !auth.valid ? auth.label : t.environment === "INTERNAL" && !t.internalConfirmedBy ? "alvo interno sem confirmação de administrador" : null;
+        const dm = dynamicMode({ simulate: scan.isSimulated, host: t.host, targetIsDemo: t.isDemo, repoIsDemo: !!scan.repository?.isDemo });
+        const why = t.archivedAt || !t.enabled ? "alvo desativado" : !auth.valid ? auth.label : t.environment === "INTERNAL" && !t.internalConfirmedBy ? "alvo interno sem confirmação de administrador" : dm.mode === "blocked" ? dm.reason : null;
         if (why) {
           for (const p of dyn) await this.setPhase(scan.id, p, "skipped", `não testado: ${why}`);
           tools.push({ name: "agenthub-dast", kind: "dast direcionado", status: "skipped", findings: 0, durationMs: 0, note: `${t.value || t.url}: não testado (${why})`, external: false });
           log.push(`Testes dinâmicos não rodaram em ${t.url}: ${why}.`);
         } else {
           const dh: DastHooks = { phase: (k, s, n) => this.setPhase(scan.id, k, s, n), shouldStop, signal: hooks?.signal };
-          dast = await runTargetedDast(targetToDast(t), dyn, dh, { simulate: scan.isSimulated });
+          dast = await runTargetedDast(targetToDast(t), dyn, dh, { simulate: dm.mode === "simulate" });
           tools.push(...dast.tools);
           findings.push(...dast.findings);
           log.push(...dast.log);
           stopped = dast.stopped;
-          if (dast.ips.length && !scan.isSimulated && !t.isDemo) await this.targets.recordResolution(t, dast.ips, "execução");
+          if (dast.ips.length && dm.mode === "real") await this.targets.recordResolution(t, dast.ips, "execução");
           const snap = (scan.targetSnapshot ?? {}) as Record<string, unknown>;
           await this.db.securityScan.update({ where: { id: scan.id }, data: { targetSnapshot: { ...snap, ips: dast.ips, pinnedIp: dast.pinnedIp, requests: dast.requests, blocked: dast.blocked, stopped: dast.stopped } as Prisma.InputJsonValue } });
         }
