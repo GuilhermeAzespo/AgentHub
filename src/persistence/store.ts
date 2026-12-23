@@ -142,6 +142,16 @@ export interface Store {
   listTasks(missionId: string): Promise<TaskRecord[]>;
   getTask(id: string): Promise<TaskRecord | null>;
   updateTask(id: string, patch: TaskPatch): Promise<TaskRecord>;
+  /**
+   * Reivindica a tarefa de forma atômica (A fazer → Fazendo), registrando quem
+   * pegou e quando. Devolve null se outro worker pegou antes ou se ela não está
+   * mais em "A fazer" — nunca duas execuções da mesma tarefa.
+   */
+  claimTask(id: string, runnerId: string, attempts: number): Promise<TaskRecord | null>;
+  /** Sinal de vida do worker: missão e tarefas em andamento dela. */
+  heartbeat(missionId: string, runnerId: string): Promise<void>;
+  /** Encerra (CANCELLED) as tarefas abertas de uma missão encerrada, com o motivo. */
+  closeOpenTasks(missionId: string, reason: string): Promise<number>;
 
   addMessage(m: NewMessage): Promise<void>;
   addRun(r: NewRun): Promise<void>;

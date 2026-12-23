@@ -52,6 +52,46 @@ export function MissionActions({ missionId, canRun, canCancel, runLabel }: { mis
   );
 }
 
+const LIFE_ACTION: Record<"resume" | "cancel" | "requeue", { label: string; path: string; cls: string; confirm?: string }> = {
+  resume: { label: "Retomar", path: "run", cls: "btn-primary" },
+  requeue: { label: "Reenfileirar", path: "requeue", cls: "btn-ghost", confirm: "Devolver as tarefas que falharam para a fila e retomar a missão?" },
+  cancel: { label: "Cancelar", path: "cancel", cls: "btn-danger", confirm: "Cancelar esta missão? O que já foi feito continua disponível para revisão." },
+};
+
+/** Ações derivadas do estado real da missão (domain/lifecycle → actions). */
+export function LifeActions({ missionId, actions, compact }: { missionId: string; actions: ("resume" | "cancel" | "requeue")[]; compact?: boolean }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (actions.length === 0) return null;
+
+  async function act(a: "resume" | "cancel" | "requeue") {
+    const def = LIFE_ACTION[a];
+    if (def.confirm && !confirm(def.confirm)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await post(`/api/missions/${missionId}/${def.path}`);
+      router.refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {actions.map((a) => (
+        <button key={a} className={`${LIFE_ACTION[a].cls} ${compact ? "px-2.5 py-1 text-xs" : ""}`} disabled={busy} onClick={() => act(a)}>
+          {LIFE_ACTION[a].label}
+        </button>
+      ))}
+      {error && <span className="text-xs text-rose-300">{error}</span>}
+    </div>
+  );
+}
+
 export function ApprovalActions({ approvalId }: { approvalId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);

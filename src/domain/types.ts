@@ -90,6 +90,13 @@ export interface MissionRecord {
   allowDataUse: boolean;
   waitReason: string | null;
   resumeAt: Date | null;
+  /** worker que está com a missão agora e o último sinal dele (null = ninguém) */
+  runnerId: string | null;
+  heartbeatAt: Date | null;
+  /** etapa atual, em linguagem simples */
+  stage: string | null;
+  /** último erro/motivo de parada */
+  lastError: string | null;
 }
 
 /** Valores iniciais (conservadores) dos tetos por missão. */
@@ -120,6 +127,10 @@ export interface TaskRecord {
   timeoutMs: number;
   output: string | null;
   reviewNotes: string | null;
+  /** quem reivindicou a tarefa (worker) e o último sinal */
+  claimedBy?: string | null;
+  claimedAt?: Date | null;
+  heartbeatAt?: Date | null;
   /** ids das tarefas das quais esta depende */
   dependsOn: string[];
 }

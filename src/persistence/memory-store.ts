@@ -91,6 +91,10 @@ export class MemoryStore implements Store {
       allowDataUse: false,
       waitReason: null,
       resumeAt: null,
+      runnerId: null,
+      heartbeatAt: null,
+      stage: null,
+      lastError: null,
       status: "DRAFT",
       iterations: 0,
       totalTokens: 0,
@@ -161,8 +165,32 @@ export class MemoryStore implements Store {
   async updateTask(tid: string, patch: TaskPatch) {
     const t = this.tasks.get(tid);
     if (!t) throw new Error("tarefa não encontrada");
-    Object.assign(t, patch);
+    Object.assign(t, patch, patch.status === "TODO" ? { claimedBy: null } : {});
     return { ...t };
+  }
+
+  async claimTask(tid: string, runnerId: string, attempts: number) {
+    const t = this.tasks.get(tid);
+    if (!t || t.status !== "TODO") return null;
+    const now = new Date();
+    Object.assign(t, { status: "IN_PROGRESS", attempts, claimedBy: runnerId, claimedAt: now, heartbeatAt: now });
+    return { ...t };
+  }
+  async heartbeat(missionId: string, runnerId: string) {
+    const now = new Date();
+    const m = this.missions.get(missionId);
+    if (m) Object.assign(m, { heartbeatAt: now, runnerId });
+    for (const t of this.tasks.values()) if (t.missionId === missionId && (t.status === "IN_PROGRESS" || t.status === "IN_REVIEW")) t.heartbeatAt = now;
+  }
+  async closeOpenTasks(missionId: string, reason: string) {
+    let n = 0;
+    for (const t of this.tasks.values()) {
+      if (t.missionId === missionId && ["TODO", "IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"].includes(t.status)) {
+        Object.assign(t, { status: "CANCELLED", claimedBy: null, reviewNotes: [t.reviewNotes, `Encerrada: ${reason}`].filter(Boolean).join("\n") });
+        n++;
+      }
+    }
+    return n;
   }
 
   async addMessage(m: NewMessage) {

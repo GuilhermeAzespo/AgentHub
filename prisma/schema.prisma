@@ -233,6 +233,13 @@ model Mission {
   /// Pausa por cota gratuita: motivo e previsão de retomada automática.
   waitReason       String?
   resumeAt         DateTime?
+  /// worker vivo: id do processo que está com a missão e último sinal dele
+  runnerId         String?
+  heartbeatAt      DateTime?
+  /// etapa atual em linguagem simples ("Kai executando T2", "Vera revisando")
+  stage            String?
+  /// último erro/motivo de parada mostrado na tela
+  lastError        String?
   llmCalls         LlmCall[]
   planSummary      String?
   result           String?
@@ -285,6 +292,10 @@ model Task {
   reviewNotes String?
   startedAt   DateTime?
   completedAt DateTime?
+  /// reivindicação idempotente: quem pegou a tarefa, quando, e último sinal
+  claimedBy   String?
+  claimedAt   DateTime?
+  heartbeatAt DateTime?
 
   dependsOn  TaskDependency[] @relation("TaskDependsOn")
   dependents TaskDependency[] @relation("TaskDependents")

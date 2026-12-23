@@ -10,6 +10,9 @@ export async function register() {
     if (process.env.DATABASE_URL) {
       const { startLlmJobs } = await import("./lib/llm-jobs");
       startLlmJobs();
+      // Missões "em andamento" sem worker (reinício/queda) viram estado real e visível.
+      const { startMissionWatchdog } = await import("./lib/recovery");
+      startMissionWatchdog();
     }
     if (process.env.SECURITY_SCHEDULER_ENABLED !== "false" && process.env.DATABASE_URL) {
       const { startSecurityScheduler } = await import("./security/runner");

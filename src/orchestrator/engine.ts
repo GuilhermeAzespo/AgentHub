@@ -16,6 +16,7 @@ import type {
   ToolInfo,
 } from "@/domain/types";
 import { DEFAULT_MISSION_CEILINGS, TASK_SATISFIED_STATUSES, TERMINAL_MISSION_STATUSES } from "@/domain/types";
+import { stallMs } from "@/domain/lifecycle";
 import type { CallMeta, LLMProvider, LLMPurpose } from "@/providers/types";
 import { ProviderDecisionError, QuotaExhaustedError } from "@/providers/types";
 import type { Store } from "@/persistence/store";
@@ -90,6 +91,13 @@ export function isMissionRunning(missionId: string): boolean {
   return inFlight.has(missionId);
 }
 
+/** Identidade deste processo (worker) nas reivindicações e no heartbeat. */
+const gr = globalThis as unknown as { __agenthubRunnerId?: string };
+export const RUNNER_ID = (gr.__agenthubRunnerId ??= `${(typeof process !== "undefined" && process.env.HOSTNAME) || "local"}:${typeof process !== "undefined" ? process.pid : 0}:${Math.random().toString(36).slice(2, 8)}`);
+
+/** Intervalo do sinal de vida enquanto a missão roda (o watchdog considera travada após MISSION_STALL_MINUTES). */
+const HEARTBEAT_MS = 15_000;
+
 export class Orchestrator {
   private readonly taskTimeoutMs: number;
   private readonly maxAttempts: number;
@@ -140,9 +148,57 @@ export class Orchestrator {
   runMission(missionId: string): Promise<MissionRecord> {
     const existing = inFlight.get(missionId);
     if (existing) return existing;
-    const p = this.drive(missionId).finally(() => inFlight.delete(missionId));
+    let timer: ReturnType<typeof setInterval> | null = null;
+    // O heartbeat só começa depois que drive() confirmou que a missão é deste worker
+    // (senão um segundo processo "roubaria" a missão de uma réplica viva).
+    const own = () => {
+      timer = setInterval(() => void this.store.heartbeat(missionId, RUNNER_ID).catch(() => undefined), HEARTBEAT_MS);
+      (timer as { unref?: () => void }).unref?.();
+    };
+    const p = this.drive(missionId, own).finally(async () => {
+      if (!timer) return void inFlight.delete(missionId);
+      clearInterval(timer);
+      inFlight.delete(missionId);
+      // Larga a missão: sem worker, o estado na tela não pode dizer "executando".
+      await this.store.updateMission(missionId, { runnerId: null, heartbeatAt: new Date() }).catch(() => undefined);
+    });
     inFlight.set(missionId, p);
     return p;
+  }
+
+  /** Cancela a missão: recusa as pendências, fecha as tarefas abertas e registra quem cancelou. */
+  async cancelMission(missionId: string, by: string): Promise<MissionRecord> {
+    const m = await this.store.getMission(missionId);
+    if (!m) throw new Error("Missão não encontrada");
+    if (TERMINAL_MISSION_STATUSES.includes(m.status)) throw new Error("A missão já foi encerrada");
+    for (const a of await this.store.listApprovals({ missionId, status: "PENDING" })) {
+      await this.store.updateApproval(a.id, { status: "REJECTED", decisionNote: "Missão cancelada", decidedAt: new Date() });
+    }
+    // O loop do orquestrador relê o status antes de cada onda e para ao ver CANCELLED.
+    return this.endMission(missionId, "CANCELLED", `Missão cancelada por ${by}.`);
+  }
+
+  /**
+   * Reenfileira: tarefas que falharam (e as que ficaram "Fazendo" sem worker)
+   * voltam para "A fazer" com tentativas zeradas; a missão fica pronta para retomar.
+   */
+  async requeueMission(missionId: string, by: string): Promise<{ requeued: number }> {
+    const m = await this.store.getMission(missionId);
+    if (!m) throw new Error("Missão não encontrada");
+    if (TERMINAL_MISSION_STATUSES.includes(m.status)) throw new Error("A missão já foi encerrada");
+    if (isMissionRunning(missionId)) throw new Error("A missão está rodando agora.");
+    let n = 0;
+    for (const t of await this.store.listTasks(missionId)) {
+      if (t.status === "FAILED" || t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") {
+        await this.store.updateTask(t.id, { status: "TODO", attempts: 0 });
+        n++;
+      }
+    }
+    const pending = await this.store.listApprovals({ missionId, status: "PENDING" });
+    for (const a of pending.filter((x) => x.kind === "BLOCKED")) await this.store.updateApproval(a.id, { status: "APPROVED", decisionNote: `Reenfileirada por ${by}`, decidedAt: new Date() });
+    await this.store.updateMission(missionId, { status: "PAUSED", waitReason: null, resumeAt: null, lastError: null });
+    await this.store.addEvent({ missionId, type: "MISSION_REQUEUED", summary: `${by} reenfileirou ${n} tarefa(s).`, data: { by, tasks: n } });
+    return { requeued: n };
   }
 
   /** Registra a decisão do usuário. Não retoma sozinho: chame runMission se resume=true. */
@@ -171,10 +227,7 @@ export class Orchestrator {
 
     switch (approval.kind) {
       case "PLAN":
-        if (!approved) {
-          await this.store.updateMission(missionId, { status: "CANCELLED" });
-          await this.store.addEvent({ missionId, type: "MISSION_CANCELLED", summary: "Plano recusado pelo usuário." });
-        }
+        if (!approved) await this.endMission(missionId, "CANCELLED", "Plano recusado pelo usuário.");
         break;
       case "SENSITIVE_ACTION":
         if (approval.taskId) {
@@ -218,8 +271,8 @@ export class Orchestrator {
           this.provider.release?.(typeof p.provider === "string" ? p.provider : null);
           await this.store.updateMission(missionId, { waitReason: null, resumeAt: null });
         } else {
-          await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date(), waitReason: null, resumeAt: null });
-          await this.store.addEvent({ missionId, type: "MISSION_CANCELLED", summary: "Missão encerrada pelo usuário na decisão sobre o provedor de IA." });
+          await this.store.updateMission(missionId, { waitReason: null, resumeAt: null });
+          await this.endMission(missionId, "CANCELLED", "Missão encerrada pelo usuário na decisão sobre o provedor de IA.");
         }
         break;
       case "ITERATION_LIMIT":
@@ -236,17 +289,11 @@ export class Orchestrator {
         break;
       case "SECURITY_FIX":
         // Aprovar: a rota cria o workspace e a missão roda a tarefa de correção já criada.
-        if (!approved) {
-          await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date() });
-          await this.store.addEvent({ missionId, type: "MISSION_CANCELLED", summary: "Correção de segurança recusada: os achados continuam abertos no painel de Segurança." });
-        }
+        if (!approved) await this.endMission(missionId, "CANCELLED", "Correção de segurança recusada: os achados continuam abertos no painel de Segurança.");
         break;
     }
 
-    if (failMission) {
-      await this.store.updateMission(missionId, { status: "FAILED" });
-      await this.store.addEvent({ missionId, type: "MISSION_FAILED", summary: failMission });
-    }
+    if (failMission) await this.endMission(missionId, "FAILED", failMission);
 
     await this.store.addEvent({
       missionId,
@@ -330,7 +377,7 @@ export class Orchestrator {
     const updated = await this.store.updateApproval(approval.id, { status: "REJECTED", decisionNote: cleanNote, decidedAt: new Date() });
     await this.code.reject({ missionId, actor: who, note: cleanNote });
     await this.store.addEvent({ missionId, type: "DELIVERY_REJECTED", summary: `Entrega rejeitada por ${who}${cleanNote ? `: ${cleanNote}` : "."}`, data: { by: who } });
-    const mission = await this.store.updateMission(missionId, { status: "CANCELLED", completedAt: new Date() });
+    const mission = await this.endMission(missionId, "CANCELLED", `Entrega rejeitada por ${who}.`, false);
     return { approval: updated, mission, resume: false };
   }
 
@@ -338,10 +385,25 @@ export class Orchestrator {
   // Loop principal
   // ------------------------------------------------------------------
 
-  private async drive(missionId: string): Promise<MissionRecord> {
+  private async drive(missionId: string, own: () => void = () => undefined): Promise<MissionRecord> {
     let mission = await this.store.getMission(missionId);
     if (!mission) throw new Error("Missão não encontrada");
     if (TERMINAL_MISSION_STATUSES.includes(mission.status)) return mission;
+
+    // Outro worker (outra réplica) com sinal recente está com ela: não roda duas vezes.
+    const staleAfter = stallMs();
+    if (mission.runnerId && mission.runnerId !== RUNNER_ID && mission.heartbeatAt && Date.now() - mission.heartbeatAt.getTime() < staleAfter) {
+      return mission;
+    }
+    // Tarefas "Fazendo/Em revisão" sem worker vivo são órfãs (reinício, queda): voltam para a fila.
+    for (const t of await this.store.listTasks(missionId)) {
+      if ((t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") && (t.claimedBy !== RUNNER_ID || !t.heartbeatAt || Date.now() - t.heartbeatAt.getTime() > staleAfter)) {
+        await this.store.updateTask(t.id, { status: "TODO", attempts: Math.max(0, t.attempts - 1) });
+        await this.store.addEvent({ missionId, taskId: t.id, type: "TASK_REQUEUED", summary: `"${t.title}" estava em andamento sem worker ativo e voltou para a fila.` });
+      }
+    }
+    await this.store.heartbeat(missionId, RUNNER_ID);
+    own();
 
     try {
       const ctx = await this.loadContext();
@@ -374,6 +436,9 @@ export class Orchestrator {
         startedAt: mission.startedAt ?? new Date(),
         waitReason: null,
         resumeAt: null,
+        lastError: null,
+        runnerId: RUNNER_ID,
+        heartbeatAt: new Date(),
       });
 
       for (;;) {
@@ -435,7 +500,7 @@ export class Orchestrator {
   // ------------------------------------------------------------------
 
   private async plan(mission: MissionRecord, ctx: Ctx) {
-    await this.store.updateMission(mission.id, { status: "PLANNING" });
+    await this.store.updateMission(mission.id, { status: "PLANNING", stage: `${ctx.planner.name} montando o plano`, heartbeatAt: new Date(), runnerId: RUNNER_ID });
     await this.store.addEvent({
       missionId: mission.id,
       agentId: ctx.orchestrator.id,
@@ -596,7 +661,13 @@ export class Orchestrator {
 
     // 2) Execução
     const attempt = task.attempts + 1;
-    await this.store.updateTask(task.id, { status: "IN_PROGRESS", attempts: attempt });
+    // Reivindicação atômica: se outro worker pegou (ou a tarefa saiu de "A fazer"), não executa.
+    const claimed = await this.store.claimTask(task.id, RUNNER_ID, attempt);
+    if (!claimed) {
+      await this.store.addEvent({ missionId: mission.id, taskId: task.id, type: "TASK_CLAIM_SKIPPED", summary: `"${task.title}" já estava com outro worker ou saiu da fila; não foi executada de novo.` });
+      return;
+    }
+    await this.setStage(mission.id, `${agent.name} executando ${task.key} "${task.title}" (tentativa ${attempt}/${task.maxAttempts})`);
     await this.store.setAgentStatus(agent.id, "WORKING");
     await this.store.addEvent({
       missionId: mission.id,
@@ -683,6 +754,7 @@ export class Orchestrator {
 
   private async review(mission: MissionRecord, task: TaskRecord, author: AgentProfile, ctx: Ctx) {
     const reviewer = (task.reviewerId && ctx.byId.get(task.reviewerId)) || ctx.reviewer;
+    await this.setStage(mission.id, `${reviewer.name} revisando ${task.key} "${task.title}"`);
     await this.store.setAgentStatus(reviewer.id, "WORKING");
     const res = await this.call({
       mission,
@@ -748,6 +820,7 @@ export class Orchestrator {
     const reviewer = ctx.reviewer;
     const round = ws.reviewRounds + 1;
     await code.setStatus(mission.id, "IN_REVIEW", { reviewRounds: round });
+    await this.setStage(mission.id, `${reviewer.name} revisando o código (rodada ${round}): lint, testes, build e diff`);
     await this.store.setAgentStatus(reviewer.id, "WORKING");
     await this.store.addEvent({
       missionId: mission.id,
@@ -1384,6 +1457,19 @@ export class Orchestrator {
     return this.store.updateMission(missionId, { status: "AWAITING_APPROVAL", waitReason: titles[reason] ?? null, resumeAt: null });
   }
 
+  /** Etapa atual (tela) + sinal de vida. */
+  private async setStage(missionId: string, stage: string | null) {
+    await this.store.updateMission(missionId, { stage: stage ? stage.slice(0, 300) : null, heartbeatAt: new Date() }).catch(() => undefined);
+  }
+
+  /** Encerra a missão: status final, motivo visível e tarefas abertas fechadas (nada fica "A fazer" para sempre). */
+  private async endMission(missionId: string, status: "FAILED" | "CANCELLED", reason: string, event = true): Promise<MissionRecord> {
+    const m = await this.store.updateMission(missionId, { status, completedAt: new Date(), lastError: reason.slice(0, 1000), stage: null, runnerId: null });
+    const closed = await this.store.closeOpenTasks(missionId, reason);
+    if (event) await this.store.addEvent({ missionId, type: status === "FAILED" ? "MISSION_FAILED" : "MISSION_CANCELLED", summary: reason, data: { closedTasks: closed } });
+    return m;
+  }
+
   private async block(mission: MissionRecord, ctx: Ctx, reason: string): Promise<MissionRecord> {
     await this.store.createApproval({
       missionId: mission.id,
@@ -1393,7 +1479,7 @@ export class Orchestrator {
       reason: `${reason} Aprovar tenta novamente as tarefas que falharam; recusar encerra a missão.`,
     });
     await this.store.addEvent({ missionId: mission.id, type: "MISSION_BLOCKED", summary: reason });
-    return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL" });
+    return this.store.updateMission(mission.id, { status: "AWAITING_APPROVAL", lastError: reason.slice(0, 1000), stage: null });
   }
 
   private async loadContext(): Promise<Ctx> {

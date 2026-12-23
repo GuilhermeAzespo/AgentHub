@@ -1,5 +1,8 @@
 // Consultas de leitura para as telas (server components).
 import { prisma } from "@/persistence/db";
+import { deliveryChecklist, deriveMissionLife, type MissionLifeInput } from "@/domain/lifecycle";
+import type { ApprovalKind, TaskStatus } from "@/domain/types";
+import { isMissionRunning } from "@/orchestrator/engine";
 
 const ACTIVE_MISSION = ["PLANNING", "RUNNING", "AWAITING_APPROVAL", "PAUSED"] as const;
 const ACTIVE_TASK = ["IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"] as const;
@@ -98,7 +101,7 @@ export async function getMissionDetail(id: string) {
       approvals: { orderBy: { createdAt: "desc" }, include: { requestedBy: true } },
       runs: { orderBy: { startedAt: "asc" }, include: { agent: true } },
       events: { orderBy: { createdAt: "asc" }, include: { agent: true } },
-      workspace: { select: { id: true, status: true } },
+      workspace: { select: { id: true, status: true, _count: { select: { changes: true, commits: true } } } },
     },
   });
 }
@@ -115,14 +118,41 @@ export async function getBoard(filter: { missionId?: string; status?: string; as
         ...(status ? { status } : {}),
         ...(filter.assigneeId ? { assigneeId: filter.assigneeId } : {}),
       },
-      include: { assignee: true, mission: { select: { id: true, title: true } } },
+      include: {
+        assignee: true,
+        mission: {
+          select: {
+            id: true,
+            title: true,
+            status: true,
+            waitReason: true,
+            resumeAt: true,
+            heartbeatAt: true,
+            stage: true,
+            lastError: true,
+            updatedAt: true,
+            approvals: { where: { status: "PENDING" }, select: { kind: true } },
+          },
+        },
+      },
       orderBy: [{ updatedAt: "desc" }],
       take: 300,
     }),
     prisma.mission.findMany({ select: { id: true, title: true, status: true }, orderBy: { createdAt: "desc" }, take: 50 }),
     prisma.agent.findMany({ select: { id: true, name: true, role: true }, orderBy: { order: "asc" } }),
   ]);
-  return { tasks, missions, agents };
+  // Estado real da missão de cada tarefa (uma derivação por missão).
+  const now = new Date();
+  const lifeBy = new Map<string, ReturnType<typeof deriveMissionLife>>();
+  for (const t of tasks) {
+    if (lifeBy.has(t.mission.id)) continue;
+    const siblings = tasks.filter((x) => x.mission.id === t.mission.id).map((x) => ({ status: x.status }));
+    lifeBy.set(
+      t.mission.id,
+      deriveMissionLife({ ...t.mission, pending: t.mission.approvals.map((a) => a.kind), tasks: siblings, runningHere: isMissionRunning(t.mission.id) }, now),
+    );
+  }
+  return { tasks: tasks.map((t) => ({ ...t, missionLife: lifeBy.get(t.mission.id)! })), missions, agents };
 }
 
 export async function getApprovals() {
@@ -157,18 +187,93 @@ export async function getDelivery(missionId: string) {
   });
 }
 
+/**
+ * Entregas com o estado REAL: o status mostrado vem da missão (worker, heartbeat,
+ * aprovação pendente) e do conteúdo da entrega, não do campo `status` do
+ * workspace, que só muda nas transições de revisão/merge.
+ */
 export async function listDeliveries() {
-  return prisma.missionWorkspace.findMany({
+  const rows = await prisma.missionWorkspace.findMany({
     orderBy: { updatedAt: "desc" },
     take: 200,
     include: {
-      mission: { select: { id: true, title: true, status: true, totalCostUsd: true, provider: true } },
-      repository: { select: { name: true, kind: true } },
-      pullRequest: { select: { status: true, number: true, url: true, checksStatus: true } },
+      mission: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          totalCostUsd: true,
+          provider: true,
+          waitReason: true,
+          resumeAt: true,
+          heartbeatAt: true,
+          stage: true,
+          lastError: true,
+          updatedAt: true,
+          tasks: { select: { status: true } },
+          approvals: { where: { status: "PENDING" }, select: { kind: true } },
+          events: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true, summary: true } },
+        },
+      },
+      repository: { select: { name: true, kind: true, commands: true } },
+      pullRequest: { select: { status: true, number: true, url: true, checksStatus: true, unavailableReason: true } },
       testRuns: { orderBy: [{ round: "desc" }, { createdAt: "asc" }], take: 12, select: { round: true, status: true } },
+      reviews: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true } },
+      securityScans: { where: { trigger: "entrega" }, orderBy: { startedAt: "desc" }, take: 1, select: { status: true } },
       _count: { select: { changes: true, commits: true } },
     },
   });
+  const now = new Date();
+  return rows.map((d) => withDeliveryState(d, now));
+}
+
+type DeliveryRow = {
+  status: string;
+  isSimulated: boolean;
+  updatedAt: Date;
+  mission: Omit<MissionLifeInput, "pending" | "tasks" | "runningHere" | "workspace"> & {
+    id: string;
+    tasks: { status: TaskStatus }[];
+    approvals: { kind: ApprovalKind }[];
+    events: { createdAt: Date; summary: string }[];
+  };
+  pullRequest: { status: string; url: string | null; unavailableReason: string | null } | null;
+  testRuns: { round: number; status: string }[];
+  reviews: { verdict: string }[];
+  securityScans: { status: string }[];
+  _count: { changes: number; commits: number };
+  repository: { commands: string[] };
+};
+
+/** Estado derivado (fonte única: domain/lifecycle) + checklist do que falta. */
+export function withDeliveryState<T extends DeliveryRow>(d: T, now = new Date()) {
+  const m = d.mission;
+  const life = deriveMissionLife(
+    {
+      ...m,
+      pending: m.approvals.map((a) => a.kind),
+      runningHere: isMissionRunning(m.id),
+      workspace: { status: d.status, changes: d._count.changes, commits: d._count.commits },
+    },
+    now,
+  );
+  const round = d.testRuns[0]?.round;
+  const scan = d.securityScans[0]?.status;
+  const checklist = deliveryChecklist({
+    changes: d._count.changes,
+    commits: d._count.commits,
+    tests: d.testRuns.filter((t) => t.round === round),
+    testsUnavailable: d.repository.commands.length === 0 ? "nenhum comando de teste/build cadastrado no projeto" : null,
+    reviewApproved: d.reviews[0] ? d.reviews[0].verdict === "APPROVED" : null,
+    security: scan === "PASSED" ? "passed" : scan === "BLOCKED" ? "blocked" : scan ? "pending" : d._count.changes > 0 ? "pending" : null,
+    pr: d.pullRequest && d.pullRequest.status !== "UNAVAILABLE" ? { status: d.pullRequest.status, url: d.pullRequest.url } : null,
+    prUnavailable: d.pullRequest?.status === "UNAVAILABLE" ? d.pullRequest.unavailableReason ?? "GitHub indisponível" : null,
+    merged: d.status === "MERGED",
+    awaitingMerge: m.approvals.some((a) => a.kind === "MERGE"),
+  });
+  const last = m.events[0];
+  const lastActivity = last && last.createdAt > d.updatedAt ? last : { createdAt: d.updatedAt, summary: "" };
+  return { ...d, life, checklist, lastActivity };
 }
 
 export async function listRepositories() {

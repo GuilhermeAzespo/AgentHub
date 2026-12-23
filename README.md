@@ -193,6 +193,16 @@ Com o parâmetro, o relógio mostra a marca **hora simulada**. Ele só muda o vi
 
 Detalhes técnicos: Canvas 2D em resolução lógica de 360×236, ampliado em escala inteira com `image-rendering: pixelated`; sprites gerados a partir de mapas de pixels parametrizados (cabelo, roupa, acessório), então um novo agente ganha um personagem automaticamente. Um único relógio de ~12 fps pausa quando a aba fica oculta ou a cena sai da tela; com `prefers-reduced-motion`, a cena fica estática (sem nuvens nem estrelas piscando), mas a fase do dia continua correta. Balões e plaquinhas são posicionados por uma função pura ([src/office/labels.ts](src/office/labels.ts)) que evita sobreposição entre eles, sobre os personagens e sobre as mesas (testado nas escalas 2×, 3× e 4×). Os textos são HTML por cima do canvas (leitores de tela e zoom funcionam). Em telas estreitas, a cena vira uma lista de cards. Enquanto o provedor for o mock, o escritório exibe o selo **SIMULAÇÃO**.
 
+## Estado real das missões (worker, heartbeat e reconciliação)
+
+O que a tela mostra vem de uma fonte única ([src/domain/lifecycle.ts](src/domain/lifecycle.ts)), calculada a partir do estado real: status no banco, aprovação pendente, sinal de vida do worker e conteúdo da entrega.
+
+- **Reivindicação idempotente:** uma tarefa só passa de "A fazer" para "Fazendo" por compare-and-set, que grava quem pegou (`claimedBy`) e quando. Um segundo worker nunca executa a mesma tarefa.
+- **Heartbeat:** enquanto roda, o worker dá sinal a cada 15 s (missão e tarefas). Se outra réplica viva está com a missão, ninguém a executa em paralelo.
+- **Reconciliação no boot e watchdog:** ao subir e depois a cada minuto, uma missão "executando" sem sinal vira **Interrompida** (reinício) ou **Travada** (sem sinal), com o motivo e a última etapa. As tarefas que estavam "Fazendo" voltam para a fila. Tarefas e aprovações abertas de missões já encerradas são fechadas com o motivo. Nada é apagado: tudo fica em eventos.
+- **Ações:** **Retomar**, **Cancelar** e **Reenfileirar** (tarefas com falha voltam para a fila) aparecem na missão e em Entregas, conforme o estado.
+- **Entregas:** mostram o estado real, o próximo passo, a última atividade e **o que falta** para concluir: arquivos, commits, testes/build (ou o motivo de não rodarem), revisão da Vera, portão de segurança, PR (ou o motivo) e sua aprovação.
+
 ## Entrega de código
 
 Missões de desenvolvimento entregam **código revisável**, não só texto. Ao criar a missão, escolha um repositório (GitHub ou projeto novo) e a branch base.
@@ -318,6 +328,7 @@ Cada achado guarda o alvo (host, IP, porta, caminho e fase), com a evidência ma
 - **Conteúdo** (no modelo aprovado): capa com score e status, identificação, recomendações prioritárias, resumo executivo, distribuição por severidade, escopo e método, plano de ação, todas as falhas por escrito, conclusão da Bia e apêndice com rotina e alvos.
 - **Armazenamento:** cada versão fica guardada com **SHA-256** e data, com o nome `relatorio-seguranca-<empresa>-<alvo>-<data>.pdf`.
 - **Simulação:** relatórios de simulação levam SIMULAÇÃO no nome e em todas as páginas.
+- **Modelo de referência:** [docs/relatorio-seguranca-red-blue-team-exemplo.pdf](docs/relatorio-seguranca-red-blue-team-exemplo.pdf).
 
 **Painel `/seguranca`:** cada projeto mostra:
 
@@ -492,6 +503,8 @@ Toda chamada a um provedor vira um registro (`LlmCall`): missão, tarefa, agente
 | `ADMIN_NAME` | não | `Administrador` | Nome exibido do administrador inicial. |
 | `MOCK_LATENCY_MS` | não | `0` | Latência artificial do mock (ms). |
 | `TASK_TIMEOUT_MS` | não | `60000` | Timeout por chamada de agente. |
+| `MISSION_STALL_MINUTES` | não | `3` | Sem sinal do worker por mais que isso, a missão aparece como travada e o watchdog a pausa com o motivo. |
+| `MISSION_WATCHDOG_INTERVAL_MS` | não | `60000` | Intervalo do watchdog de missões (mínimo 15 s). |
 | `APP_TIMEZONE` | não | `America/Sao_Paulo` | Fuso usado para exibir datas, o "hoje" do calendário e o custo do dia. |
 | `GITHUB_TOKEN` | não | — | Token do GitHub (segredo, só no servidor) para branch, commits, PR, checks e merge. Vazio = entrega local com `.zip`/`.patch`. |
 | `WORKSPACE_ROOT` | não | `./.workspaces` (imagem: `/data/workspaces`) | Pasta dos workspaces. No Easypanel, monte um volume persistente nela. |

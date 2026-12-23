@@ -23,7 +23,8 @@ export default async function BoardPage({
 }) {
   const sp = await searchParams;
   const { tasks, missions, agents } = await getBoard({ missionId: sp.missao, status: sp.status, assigneeId: sp.responsavel });
-  const live = tasks.some((t) => t.status === "IN_PROGRESS" || t.status === "IN_REVIEW");
+  const live = tasks.some((t) => t.missionLife.key === "running" || t.missionLife.key === "in_review");
+  const OPEN = ["TODO", "IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"];
 
   return (
     <>
@@ -55,6 +56,17 @@ export default async function BoardPage({
                   >
                     <div className="text-sm font-medium text-white">{t.title}</div>
                     <div className="mt-1 truncate text-[11px] text-slate-500">{t.mission.title}</div>
+                    {OPEN.includes(t.status) && !["running", "in_review"].includes(t.missionLife.key) && (
+                      <div className="mt-2 rounded-md border border-white/[0.06] bg-white/[0.02] px-2 py-1 text-[11px] text-slate-400" title={t.missionLife.detail}>
+                        <Badge tone={t.missionLife.tone}>{t.missionLife.label}</Badge>
+                        <span className="ml-1">{t.missionLife.next}</span>
+                      </div>
+                    )}
+                    {(t.status === "IN_PROGRESS" || t.status === "IN_REVIEW") && t.heartbeatAt && (
+                      <div className="mt-1 text-[10px] text-slate-600">
+                        sinal de vida {new Date(t.heartbeatAt).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo" })}
+                      </div>
+                    )}
                     <div className="mt-3 flex items-center justify-between">
                       <span className="flex items-center gap-1.5 text-xs text-slate-400">
                         <Avatar name={t.assignee.name} color={t.assignee.avatarColor} size={20} />

@@ -3,7 +3,8 @@ import { notFound } from "next/navigation";
 import { getMissionDetail } from "@/lib/queries";
 import { isMissionRunning } from "@/orchestrator/engine";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { ApprovalActions, MissionActions } from "@/components/Actions";
+import { ApprovalActions, LifeActions } from "@/components/Actions";
+import { deriveMissionLife } from "@/domain/lifecycle";
 import { LIVE_STATUSES, MissionStatusBadge, Progress, TaskStatusBadge } from "@/components/MissionBits";
 import { Avatar, Badge, Card, MockBadge, PageHeader, SectionTitle, dateOnly, money, timeOnly } from "@/components/ui";
 import { approvalKindLabel, approvalStatusLabel, missionAutonomyLabel } from "@/domain/labels";
@@ -41,7 +42,12 @@ export default async function MissionDetailPage({
   const isMock = m.runs.some((r) => r.isMock) || m.provider === "mock";
   const terminal = ["COMPLETED", "FAILED", "CANCELLED"].includes(m.status);
   const pending = m.approvals.filter((a) => a.status === "PENDING");
-  const canRun = !terminal && !running && pending.length === 0;
+  const life = deriveMissionLife({
+    ...m,
+    pending: pending.map((a) => a.kind),
+    runningHere: running,
+    workspace: m.workspace ? { status: m.workspace.status, changes: m.workspace._count.changes, commits: m.workspace._count.commits } : null,
+  });
   const costPct = Math.min(100, (m.totalCostUsd / m.costLimitUsd) * 100);
 
   return (
@@ -55,12 +61,7 @@ export default async function MissionDetailPage({
         actions={
           <>
             <AutoRefresh active={live} />
-            <MissionActions
-              missionId={m.id}
-              canRun={canRun}
-              canCancel={!terminal}
-              runLabel={m.status === "DRAFT" ? "Iniciar missão" : "Retomar"}
-            />
+            <LifeActions missionId={m.id} actions={life.actions} />
           </>
         }
       />
@@ -69,9 +70,10 @@ export default async function MissionDetailPage({
         <Card>
           <div className="label">Status</div>
           <div className="mt-3 flex items-center gap-2">
-            <MissionStatusBadge status={m.status} />
+            <Badge tone={life.tone}>{life.label}</Badge>
             {isMock && <MockBadge />}
           </div>
+          <div className="mt-2 text-xs text-slate-400">{life.detail}</div>
           <div className="mt-3 text-xs text-slate-500">Provedor: {m.provider}</div>
         </Card>
         <Card>
@@ -100,10 +102,14 @@ export default async function MissionDetailPage({
         </Card>
       </div>
 
-      {m.waitReason && m.status === "PAUSED" && (
-        <div className="mt-6 rounded-xl border border-amber-400/30 bg-amber-400/[0.05] px-4 py-3 text-sm text-amber-200">
-          <span className="font-semibold">Aguardando cota gratuita.</span> {m.waitReason}
-          {m.resumeAt && <> · retomada automática prevista às {timeOnly(m.resumeAt)}</>}
+      {!["running", "completed"].includes(life.key) && pending.length === 0 && (
+        <div
+          className={`mt-6 rounded-xl border px-4 py-3 text-sm ${life.key === "stalled" || life.key === "failed" ? "border-rose-400/30 bg-rose-500/[0.05] text-rose-200" : "border-amber-400/30 bg-amber-400/[0.05] text-amber-200"}`}
+          role="status"
+        >
+          <span className="font-semibold">{life.label}.</span> {life.detail}
+          {m.resumeAt && m.status === "PAUSED" && <> · retomada automática prevista às {timeOnly(m.resumeAt)}</>}
+          <div className="mt-1 text-xs opacity-80">Próximo passo: {life.next}</div>
         </div>
       )}
 

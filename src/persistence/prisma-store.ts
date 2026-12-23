@@ -21,6 +21,7 @@ type TaskRow = Prisma.TaskGetPayload<{ include: typeof taskInclude }>;
 
 function toTask(row: TaskRow): TaskRecord {
   const { dependsOn, createdAt: _c, updatedAt: _u, startedAt: _s, completedAt: _d, ...rest } = row;
+  // claimedBy/claimedAt/heartbeatAt seguem no registro (reivindicação e watchdog)
   return { ...rest, dependsOn: dependsOn.map((d) => d.dependsOnId) };
 }
 
@@ -144,8 +145,34 @@ export class PrismaStore implements Store {
     const extra: Prisma.TaskUncheckedUpdateInput = {};
     if (patch.status === "IN_PROGRESS") extra.startedAt = new Date();
     if (patch.status === "DONE") extra.completedAt = new Date();
+    if (patch.status === "TODO") extra.claimedBy = null; // volta para a fila: ninguém está com ela
     const row = await this.db.task.update({ where: { id }, data: { ...patch, ...extra }, include: taskInclude });
     return toTask(row);
+  }
+
+  async claimTask(id: string, runnerId: string, attempts: number) {
+    const now = new Date();
+    // updateMany com a condição de status = compare-and-set no banco.
+    const r = await this.db.task.updateMany({
+      where: { id, status: "TODO" },
+      data: { status: "IN_PROGRESS", attempts, claimedBy: runnerId, claimedAt: now, startedAt: now, heartbeatAt: now },
+    });
+    if (r.count !== 1) return null;
+    return this.getTask(id);
+  }
+  async heartbeat(missionId: string, runnerId: string) {
+    const now = new Date();
+    await this.db.$transaction([
+      this.db.mission.updateMany({ where: { id: missionId }, data: { heartbeatAt: now, runnerId } }),
+      this.db.task.updateMany({ where: { missionId, status: { in: ["IN_PROGRESS", "IN_REVIEW"] } }, data: { heartbeatAt: now } }),
+    ]);
+  }
+  async closeOpenTasks(missionId: string, reason: string) {
+    const open = await this.db.task.findMany({ where: { missionId, status: { in: ["TODO", "IN_PROGRESS", "IN_REVIEW", "AWAITING_APPROVAL"] } }, select: { id: true, reviewNotes: true } });
+    for (const t of open) {
+      await this.db.task.update({ where: { id: t.id }, data: { status: "CANCELLED", claimedBy: null, reviewNotes: [t.reviewNotes, `Encerrada: ${reason}`].filter(Boolean).join("\n").slice(-4000) } });
+    }
+    return open.length;
   }
 
   async addMessage(m: NewMessage) {
