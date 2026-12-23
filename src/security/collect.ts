@@ -1,10 +1,10 @@
-// Executa as ferramentas automáticas de uma varredura, conforme o tipo:
-//   GATE / MANUAL / RELEASE: segredos, SAST, dependências + SBOM, container/IaC, externas, DAST em alvo autorizado
-//   DAILY:   segredos, dependências novas vulneráveis e licenças
-//   WEEKLY:  DAST passivo (headers, TLS, superfície exposta) nos alvos autorizados
-//   MONTHLY: tudo + exercício do Rex (IA) — o Rex entra depois, no runner
+// Executa as ferramentas automáticas de CÓDIGO de uma varredura, conforme a profundidade:
+//   full:  segredos, SAST, dependências + SBOM, container/IaC, ferramentas externas
+//   daily: segredos, dependências novas vulneráveis e licenças
+// O teste dinâmico do alvo (DNS/TLS/headers/superfície...) roda em scanners/targeted.ts,
+// direcionado ao alvo selecionado e ao escopo autorizado. O Rex entra depois, no runner.
 import { buildSbom, readDependencies, scanConfig, scanDependencies, scanSast, scanSecrets, type SourceFile } from "./scanners/builtin";
-import { osvLookup, passiveDast } from "./scanners/dast";
+import { osvLookup } from "./scanners/dast";
 import { runExternalTools } from "./scanners/external";
 import { simulatedTools } from "./simulated";
 import type { RawFinding, ScanKind, ScanOutcome, ToolRun } from "./types";
@@ -24,16 +24,22 @@ export async function collectFindings(p: {
   /** cópia em disco para as ferramentas externas (null = só embutidas) */
   dir: string | null;
   workDir: string;
-  /** alvos dinâmicos autorizados */
-  targets: string[];
   simulate: boolean;
+  /**
+   * Profundidade da varredura de código: "full" (segredos, deps, SAST, config,
+   * externas), "daily" (segredos, deps e licenças) ou "none". Padrão: pelo tipo.
+   * O teste dinâmico do alvo roda à parte (scanners/targeted.ts).
+   */
+  codeDepth?: "full" | "daily" | "none";
 }): Promise<ScanOutcome> {
   const tools: ToolRun[] = [];
   const findings: RawFinding[] = [];
   const log: string[] = [];
-  const k = p.kind;
-  const code = k !== "WEEKLY";
-  const full = k === "GATE" || k === "MANUAL" || k === "RELEASE" || k === "MONTHLY";
+  const depth = p.codeDepth ?? (p.kind === "WEEKLY" ? "none" : p.kind === "DAILY" ? "daily" : "full");
+  // "k" decide o que roda: DAILY = só segredos/dependências/licenças.
+  const k: ScanKind = depth === "daily" ? "DAILY" : p.kind;
+  const code = depth !== "none";
+  const full = depth === "full";
   let sbomOut: unknown = undefined;
 
   if (code) {
@@ -102,27 +108,11 @@ export async function collectFindings(p: {
       log.push(...ext.log);
     }
 
-    if (!full && !p.simulate) log.push("Diário: SAST, container e DAST ficam para o portão e para as rotinas semanal/mensal.");
+    if (!full && !p.simulate) log.push("Varredura leve: SAST, container e Red Team ficam para a checagem completa, o portão e a rotina mensal.");
     if (p.files.length === 0) log.push("Nenhum arquivo de texto para analisar.");
   }
 
-  if (k === "WEEKLY" || k === "RELEASE" || k === "MANUAL" || k === "MONTHLY" || k === "GATE") {
-    if (!p.targets.length) {
-      if (!p.simulate || k === "WEEKLY") {
-        tools.push({ name: "agenthub-dast", kind: "dast", status: "skipped", findings: 0, durationMs: 0, note: "nenhum alvo autorizado cadastrado para este projeto (Segurança → Alvos autorizados)", external: false });
-      }
-    } else {
-      for (const url of p.targets.slice(0, 5)) {
-        const r = await passiveDast(url);
-        tools.push({ ...r.tool, note: `${url}: ${r.tool.note}` });
-        findings.push(...r.findings);
-        log.push(...r.log);
-      }
-    }
-    if (!p.simulate) tools.push({ name: "OWASP ZAP", kind: "dast", status: "unavailable", findings: 0, durationMs: 0, note: "varredura ativa do ZAP não integrada nesta versão; rodou o DAST passivo do AgentHub", external: true });
-  }
-
-  const files = p.files.length;
-  const scope = `${files} arquivo(s)${p.targets.length ? `; alvos autorizados: ${p.targets.join(", ")}` : ""}`;
+  for (const f of findings) f.phase = f.phase ?? "code";
+  const scope = code ? `${p.files.length} arquivo(s) de código` : "";
   return { tools, findings, log, scope, sbom: sbomOut };
 }

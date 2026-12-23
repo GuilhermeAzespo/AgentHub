@@ -12,7 +12,19 @@ import { collectFindings } from "./collect";
 import type { GateStart, GateVerdict, SecurityPort } from "./port";
 import { DEFAULT_SCHEDULES, nextRunAt, type ScheduleSpec } from "./schedule";
 import { EXTERNAL_TOOLS, hasTool } from "./scanners/external";
+import { runTargetedDast, type DastHooks, type DastResult, type PhaseStatus } from "./scanners/targeted";
 import { findingFingerprint } from "./fingerprint";
+import { authorizationState, DYNAMIC_PHASES, PHASE_LABEL, phasePlan, type PhaseKey, type ScanProfile } from "./target";
+import { SecurityTargets, targetSnapshot, targetToDast } from "./targets";
+
+import { phasesOf, type ScanPhase } from "./phases";
+export { phasesOf, type ScanPhase };
+
+/** Ganchos da execução (fases na tela, botão de parar). */
+export interface ScanHooks {
+  shouldStop(): Promise<boolean>;
+  signal?: AbortSignal;
+}
 import {
   countBySeverity,
   effectiveStatus,
@@ -47,16 +59,39 @@ export function gateItem(f: SecurityFinding): GateItem {
 }
 
 export class PrismaSecurity implements SecurityPort {
+  readonly targets: SecurityTargets;
+
   constructor(
     private readonly db: PrismaClient,
     private readonly code: PrismaCodeDelivery,
-  ) {}
+  ) {
+    this.targets = new SecurityTargets(db);
+  }
 
   // ==================================================================
   // Varredura (comum a portão, manual e agendada)
   // ==================================================================
 
-  async createScan(p: { kind: ScanKind; trigger: string; round?: number; repositoryId: string | null; workspaceId?: string | null; missionId?: string | null; scheduleId?: string | null; isSimulated: boolean }) {
+  async createScan(p: {
+    kind: ScanKind;
+    trigger: string;
+    round?: number;
+    repositoryId: string | null;
+    workspaceId?: string | null;
+    missionId?: string | null;
+    scheduleId?: string | null;
+    isSimulated: boolean;
+    targetId?: string | null;
+    profile?: ScanProfile;
+    phases?: PhaseKey[];
+    requestedBy?: string | null;
+  }) {
+    const target = p.targetId ? await this.db.securityTarget.findUnique({ where: { id: p.targetId }, include: { repository: { include: { company: true } } } }) : null;
+    const repo = !target && p.repositoryId ? await this.db.repository.findUnique({ where: { id: p.repositoryId }, include: { company: true } }) : null;
+    const snapshot = target
+      ? targetSnapshot(target, { company: target.repository?.company?.name ?? null, project: target.repository?.name ?? null })
+      : { company: repo?.company?.name ?? null, project: repo?.name ?? null };
+    const phases: ScanPhase[] = (p.phases ?? []).map((key) => ({ key, label: PHASE_LABEL[key], status: "pending" }));
     return this.db.securityScan.create({
       data: {
         kind: p.kind,
@@ -67,47 +102,149 @@ export class PrismaSecurity implements SecurityPort {
         missionId: p.missionId ?? null,
         scheduleId: p.scheduleId ?? null,
         isSimulated: p.isSimulated,
+        targetId: target?.id ?? null,
+        profile: p.profile ?? "",
+        phases: phases as unknown as Prisma.InputJsonValue,
+        targetSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+        requestedBy: p.requestedBy ?? null,
       },
     });
   }
 
-  /** Roda as ferramentas automáticas da varredura e registra os achados. */
-  async runAutomated(scanId: string): Promise<{ patch: string; files: string[]; targets: string[]; projectName: string }> {
-    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId }, include: { repository: true, workspace: true } });
+  /** Atualiza o progresso de uma fase (linguagem simples na tela da execução). */
+  async setPhase(scanId: string, key: PhaseKey, status: ScanPhase["status"], note?: string) {
+    const scan = await this.db.securityScan.findUnique({ where: { id: scanId }, select: { phases: true } });
+    if (!scan) return;
+    const list = phasesOf(scan);
+    let ph = list.find((x) => x.key === key);
+    if (!ph) {
+      ph = { key, label: PHASE_LABEL[key], status: "pending" };
+      list.push(ph);
+    }
+    const now = new Date().toISOString();
+    ph.status = status;
+    if (note !== undefined) ph.note = note.slice(0, 400);
+    if (status === "running") ph.startedAt = now;
+    else ph.finishedAt = now;
+    await this.db.securityScan.update({ where: { id: scanId }, data: { phases: list as unknown as Prisma.InputJsonValue, phase: status === "running" ? key : undefined } });
+  }
+
+  /** Marca as fases que ainda não rodaram (parada, erro). */
+  async closePendingPhases(scanId: string, status: "stopped" | "skipped" | "error", note: string) {
+    const scan = await this.db.securityScan.findUnique({ where: { id: scanId }, select: { phases: true } });
+    if (!scan) return;
+    const list = phasesOf(scan).map((p) => (p.status === "pending" || p.status === "running" ? { ...p, status, note, finishedAt: new Date().toISOString() } : p));
+    await this.db.securityScan.update({ where: { id: scanId }, data: { phases: list as unknown as Prisma.InputJsonValue, phase: null } });
+  }
+
+  async requestStop(scanId: string, by: string) {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
+    if (scan.status !== "RUNNING") throw new Error("Esta execução já terminou.");
+    await this.db.securityScan.update({ where: { id: scanId }, data: { stopRequested: true, stoppedBy: by } });
+    if (scan.targetId) await this.db.securityTargetAudit.create({ data: { targetId: scan.targetId, action: "scan_stopped", by, detail: { scanId } } });
+    await this.db.event.create({ data: { missionId: scan.missionId, type: "SECURITY_SCAN_STOP", summary: `${by} pediu para parar o teste de segurança.` } });
+  }
+
+  async isStopRequested(scanId: string) {
+    const s = await this.db.securityScan.findUnique({ where: { id: scanId }, select: { stopRequested: true } });
+    return !!s?.stopRequested;
+  }
+
+  /**
+   * Roda as fases automáticas da execução: teste dinâmico DIRECIONADO ao alvo
+   * (se houver alvo, autorização válida e fase planejada) e varredura de código.
+   */
+  async runAutomated(
+    scanId: string,
+    hooks?: ScanHooks,
+  ): Promise<{ patch: string; files: string[]; targets: string[]; projectName: string; stopped: string | null }> {
+    const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId }, include: { repository: true, workspace: true, target: true } });
+    const planned = phasesOf(scan).map((p) => p.key);
+    const shouldStop = hooks?.shouldStop ?? (() => this.isStopRequested(scanId));
     const workDir = path.join(workspaceRoot(), "security", scan.id);
     await fs.mkdir(workDir, { recursive: true });
+    const tools: ToolRun[] = [];
+    const log: string[] = [];
+    const findings: RawFinding[] = [];
+    const scopeParts: string[] = [];
+    let dast: DastResult | null = null;
+    let stopped: string | null = null;
     try {
-      const external = !scan.isSimulated && (await Promise.all(EXTERNAL_TOOLS.map((t) => hasTool(t.name)))).some(Boolean);
-      let files: { path: string; content: string }[] = [];
-      let dir: string | null = null;
-      let scope = "";
-      let patch = "";
-      let projectName = scan.repository?.name ?? "projeto";
-      if (scan.missionId && scan.workspaceId) {
-        const src = await this.code.securitySources(scan.missionId, external);
-        ({ files, dir, scope, patch } = src);
-      } else if (scan.repositoryId) {
-        const src = await this.code.repositorySources(scan.repositoryId, workDir);
-        ({ files, dir, scope } = src);
-        projectName = src.name;
+      // ---------------------------------------------- dinâmico (alvo)
+      const dyn = planned.filter((p) => DYNAMIC_PHASES.includes(p));
+      const t = scan.target;
+      if (t && dyn.length) {
+        const auth = authorizationState(t);
+        const why = t.archivedAt || !t.enabled ? "alvo desativado" : !auth.valid ? auth.label : t.environment === "INTERNAL" && !t.internalConfirmedBy ? "alvo interno sem confirmação de administrador" : null;
+        if (why) {
+          for (const p of dyn) await this.setPhase(scan.id, p, "skipped", `não testado: ${why}`);
+          tools.push({ name: "agenthub-dast", kind: "dast direcionado", status: "skipped", findings: 0, durationMs: 0, note: `${t.value || t.url}: não testado (${why})`, external: false });
+          log.push(`Testes dinâmicos não rodaram em ${t.url}: ${why}.`);
+        } else {
+          const dh: DastHooks = { phase: (k, s, n) => this.setPhase(scan.id, k, s, n), shouldStop, signal: hooks?.signal };
+          dast = await runTargetedDast(targetToDast(t), dyn, dh, { simulate: scan.isSimulated });
+          tools.push(...dast.tools);
+          findings.push(...dast.findings);
+          log.push(...dast.log);
+          stopped = dast.stopped;
+          if (dast.ips.length && !scan.isSimulated && !t.isDemo) await this.targets.recordResolution(t, dast.ips, "execução");
+          const snap = (scan.targetSnapshot ?? {}) as Record<string, unknown>;
+          await this.db.securityScan.update({ where: { id: scan.id }, data: { targetSnapshot: { ...snap, ips: dast.ips, pinnedIp: dast.pinnedIp, requests: dast.requests, blocked: dast.blocked, stopped: dast.stopped } as Prisma.InputJsonValue } });
+        }
+        scopeParts.push(
+          `Alvo: ${t.value || t.url} (${t.url})${dast?.ips.length ? ` · IPs ${dast.ips.join(", ")}` : ""} · ${dast ? `${dast.completed.map((p) => PHASE_LABEL[p].toLowerCase()).join(", ") || "nenhuma fase dinâmica concluída"}${dast.blocked ? ` (${dast.blocked})` : ""}` : "não testado"}.`,
+        );
+      } else if (planned.includes("code")) {
+        scopeParts.push(scan.profile === "code" || !t ? "Checagem só de código/repositório: nenhum teste dinâmico (nenhum alvo testado)." : "");
       }
-      const targets = scan.repositoryId
-        ? (await this.db.securityTarget.findMany({ where: { repositoryId: scan.repositoryId, enabled: true }, orderBy: { createdAt: "asc" } })).map((t) => t.url)
-        : [];
-      const out = await collectFindings({ kind: scan.kind, projectName, files, dir, workDir, targets, simulate: scan.isSimulated });
-      const ran = new Set(out.tools.filter((t) => t.status === "ran" || t.status === "simulated").map((t) => t.name));
-      const seen = await this.upsertFindings(scan, out.findings);
-      await this.closeUnseen(scan, seen, ran);
+
+      // ---------------------------------------------- código
+      let patch = "";
+      let files: { path: string; content: string }[] = [];
+      let projectName = scan.repository?.name ?? "projeto";
+      let sbom: unknown = undefined;
+      if (planned.includes("code") && !stopped) {
+        if (await shouldStop()) {
+          stopped = "execução interrompida pelo usuário";
+        } else {
+          await this.setPhase(scan.id, "code", "running");
+          const started = Date.now();
+          const external = !scan.isSimulated && (await Promise.all(EXTERNAL_TOOLS.map((x) => hasTool(x.name)))).some(Boolean);
+          let dir: string | null = null;
+          let codeScope = "";
+          if (scan.missionId && scan.workspaceId) {
+            const src = await this.code.securitySources(scan.missionId, external);
+            ({ files, dir, scope: codeScope, patch } = src);
+          } else if (scan.repositoryId) {
+            const src = await this.code.repositorySources(scan.repositoryId, workDir);
+            ({ files, dir, scope: codeScope } = src);
+            projectName = src.name;
+          }
+          const codeDepth = scan.kind === "DAILY" || scan.profile === "quick" ? "daily" : "full";
+          const out = await collectFindings({ kind: scan.kind, projectName, files, dir, workDir, simulate: scan.isSimulated, codeDepth });
+          tools.push(...out.tools);
+          findings.push(...out.findings);
+          log.push(...out.log);
+          sbom = out.sbom;
+          scopeParts.push(`Código: ${codeScope || out.scope}.`);
+          await this.setPhase(scan.id, "code", "done", `${files.length} arquivo(s) · ${out.findings.length} ocorrência(s) · ${Math.round((Date.now() - started) / 100) / 10} s`);
+        }
+      }
+
+      const ran = new Set(tools.filter((x) => x.status === "ran" || x.status === "simulated").map((x) => x.name));
+      const seen = await this.upsertFindings(scan, findings);
+      await this.closeUnseen(scan, seen, ran, dast, !!stopped);
       await this.db.securityScan.update({
         where: { id: scan.id },
         data: {
-          scope: [scope, out.scope && targets.length ? `Alvos: ${targets.join(", ")}` : ""].filter(Boolean).join(" "),
-          tools: out.tools as unknown as Prisma.InputJsonValue,
-          log: out.log.join("\n").slice(0, 100_000),
-          sbom: (out.sbom ?? undefined) as Prisma.InputJsonValue | undefined,
+          scope: scopeParts.filter(Boolean).join(" ").slice(0, 4000),
+          tools: tools as unknown as Prisma.InputJsonValue,
+          log: log.join("\n").slice(0, 100_000),
+          sbom: (sbom ?? undefined) as Prisma.InputJsonValue | undefined,
         },
       });
-      return { patch, files: files.map((f) => f.path), targets, projectName };
+      const targets = t && dast?.completed.length ? [t.url] : [];
+      return { patch, files: files.map((f) => f.path), targets, projectName, stopped };
     } finally {
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -146,6 +283,12 @@ export class PrismaSecurity implements SecurityPort {
             impact: (raw.impact ?? "").slice(0, 2000),
             recommendation: (raw.recommendation ?? "").slice(0, 2000),
             isSimulated: scan.isSimulated,
+            targetId: raw.target?.id ?? null,
+            targetHost: raw.target?.host ?? null,
+            targetIp: raw.target?.ip ?? null,
+            targetPort: raw.target?.port ?? null,
+            targetPath: raw.target?.path ?? null,
+            phase: raw.phase ?? null,
             history: [{ at: new Date().toISOString(), by: raw.tool, to: "OPEN", note: `Encontrado (${scan.kind === "GATE" ? `portão, rodada ${scan.round}` : scan.trigger}).` }] as unknown as Prisma.InputJsonValue,
           },
         });
@@ -154,6 +297,8 @@ export class PrismaSecurity implements SecurityPort {
       }
       const st = effectiveStatus(ex);
       const data: Prisma.SecurityFindingUpdateInput = { lastSeenScanId: scan.id };
+      if (raw.target) Object.assign(data, { targetId: raw.target.id, targetHost: raw.target.host, targetIp: raw.target.ip, targetPort: raw.target.port, targetPath: raw.target.path });
+      if (raw.phase && !ex.phase) data.phase = raw.phase;
       if (st === "FIXED") {
         Object.assign(data, { status: "OPEN", triaged: false, fixedAt: null, history: addHist(ex, raw.tool, "Reapareceu depois de corrigido.", "OPEN") });
       } else if (st === "AWAITING_RETEST") {
@@ -167,11 +312,16 @@ export class PrismaSecurity implements SecurityPort {
   }
 
   /** Achado de ferramenta que rodou e não o encontrou mais = corrigido (reteste aprovado). */
-  private async closeUnseen(scan: SecurityScan, seen: Set<string>, ran: Set<string>) {
+  private async closeUnseen(scan: SecurityScan, seen: Set<string>, ran: Set<string>, dast: DastResult | null = null, partial = false) {
     const scope = scopeOf(scan);
     const active = await this.db.securityFinding.findMany({ where: { ...scope, status: { in: ["OPEN", "IN_FIX", "AWAITING_RETEST"] }, tool: { not: "rex" } } });
+    const dynamicTools = ["agenthub-dast", "agenthub-portas"];
     for (const f of active) {
-      if (!ran.has(f.tool) || seen.has(f.fingerprint)) continue;
+      if (seen.has(f.fingerprint)) continue;
+      if (dynamicTools.includes(f.tool)) {
+        // Achado dinâmico só fecha se ESTE alvo foi testado de novo, na mesma fase, até o fim.
+        if (!dast || dast.stopped || !f.targetId || f.targetId !== scan.targetId || !dast.completed.includes((f.phase ?? "tls_headers") as PhaseKey)) continue;
+      } else if (!ran.has(f.tool) || partial) continue;
       await this.db.securityFinding.update({
         where: { id: f.id },
         data: {
@@ -287,6 +437,7 @@ export class PrismaSecurity implements SecurityPort {
           triaged: true,
           triageNote: d.justification.slice(0, 2000),
           recommendation: (d.recommendation || f.recommendation).slice(0, 2000),
+          retestCriteria: (d.retest || f.retestCriteria || "").slice(0, 1000) || null,
           assigneeAgentId: p.owners[d.owner] ?? null,
           dueAt: new Date(Date.now() + d.dueDays * 86_400_000),
           history: addHist(f, "Bia", `Confirmado como ${SEVERITY_LABEL[d.severity]}${d.severity !== f.severity ? ` (era ${SEVERITY_LABEL[f.severity]})` : ""}. ${d.justification}`),
@@ -298,20 +449,25 @@ export class PrismaSecurity implements SecurityPort {
   }
 
   /** Fecha a varredura: status, contagens, resumo e alertas. */
-  async finishScan(scanId: string): Promise<GateVerdict> {
+  async finishScan(scanId: string, opts: { stopped?: string | null } = {}): Promise<GateVerdict> {
     const scan = await this.db.securityScan.findUniqueOrThrow({ where: { id: scanId } });
     const v = await this.verdictFor(scopeOf(scan), scan);
     const all = await this.db.securityFinding.findMany({ where: scopeOf(scan) });
     const active = all.filter((f) => isActive(f));
     const finishedAt = new Date();
+    const stopped = opts.stopped ?? null;
+    const summary = stopped
+      ? `⏹ Execução interrompida (${stopped}${scan.stoppedBy ? `, por ${scan.stoppedBy}` : ""}). O que rodou até a parada está registrado; nada foi dado como corrigido com base nela.\n${v.summary}`
+      : v.summary;
     await this.db.securityScan.update({
       where: { id: scan.id },
       data: {
-        status: v.blocking.length ? "BLOCKED" : "PASSED",
+        status: stopped ? "STOPPED" : v.blocking.length ? "BLOCKED" : "PASSED",
         finishedAt,
         durationMs: finishedAt.getTime() - scan.startedAt.getTime(),
         counts: countBySeverity(active) as unknown as Prisma.InputJsonValue,
-        summary: v.summary.slice(0, 8000),
+        summary: summary.slice(0, 8000),
+        phase: null,
       },
     });
     // Alertas: crítico/alto confirmado (ou sem triagem) aberto, uma vez por achado+severidade+status.
@@ -403,6 +559,9 @@ export class PrismaSecurity implements SecurityPort {
     for (const f of inFix) {
       await this.db.securityFinding.update({ where: { id: f.id }, data: { status: "AWAITING_RETEST", history: addHist(f, "AgentHub", "Correção entregue; aguardando reteste.", "AWAITING_RETEST") } });
     }
+    // Teste dinâmico do portão: só no alvo autorizado do projeto (se houver).
+    const target = await this.targets.defaultTarget(ws.repositoryId);
+    const phases = phasePlan("GATE", "quick", target).filter((k) => k !== "triage" && k !== "report" && k !== "red_team");
     const scan = await this.createScan({
       kind: "GATE",
       trigger: round > 1 ? "reteste" : "entrega",
@@ -411,6 +570,10 @@ export class PrismaSecurity implements SecurityPort {
       workspaceId: ws.id,
       missionId: p.missionId,
       isSimulated: p.simulate || ws.isSimulated,
+      targetId: target?.id ?? null,
+      profile: "quick",
+      phases,
+      requestedBy: "portão da entrega",
     });
     let material: Awaited<ReturnType<PrismaSecurity["runAutomated"]>>;
     try {
@@ -438,8 +601,16 @@ export class PrismaSecurity implements SecurityPort {
     };
   }
 
-  finishGate(scanId: string) {
-    return this.finishScan(scanId);
+  async finishGate(scanId: string) {
+    const v = await this.finishScan(scanId);
+    await this.generateReport(scanId, "AgentHub (portão da entrega)").catch((e) => console.error("[seguranca] PDF do portão:", (e as Error).message));
+    return v;
+  }
+
+  /** Gera (ou regenera) o PDF da execução a partir dos dados salvos e guarda como artefato. */
+  async generateReport(scanId: string, by: string) {
+    const { storeScanReport } = await import("./report-store");
+    return storeScanReport(this.db, scanId, by);
   }
 
   async markInFix(findingIds: string[], taskId: string) {
@@ -577,16 +748,39 @@ export class PrismaSecurity implements SecurityPort {
 
   async ensureSchedules(repositoryId: string) {
     const have = await this.db.securitySchedule.findMany({ where: { repositoryId } });
+    if (have.length >= DEFAULT_SCHEDULES.length) return;
+    const target = await this.targets.defaultTarget(repositoryId, false);
     for (const s of DEFAULT_SCHEDULES) {
       if (have.some((h) => h.frequency === s.frequency)) continue;
       await this.db.securitySchedule.create({
-        data: { repositoryId, frequency: s.frequency, hour: s.hour, minute: s.minute, weekday: s.weekday ?? null, monthDay: s.monthDay ?? null, nextRunAt: nextRunAt(s) },
+        data: { repositoryId, frequency: s.frequency, hour: s.hour, minute: s.minute, weekday: s.weekday ?? null, monthDay: s.monthDay ?? null, nextRunAt: nextRunAt(s), targetId: target?.id ?? null },
       });
     }
   }
 
-  async updateSchedule(id: string, patch: { enabled?: boolean; hour?: number; minute?: number; weekday?: number | null; monthDay?: number | null }) {
+  /** Pausa a rotina (sem testar) e avisa: ex. autorização do alvo vencida. Tenta de novo na próxima data. */
+  async pauseSchedule(id: string, reason: string) {
+    const s = await this.db.securitySchedule.findUniqueOrThrow({ where: { id }, include: { target: true, repository: true } });
+    await this.db.securitySchedule.update({
+      where: { id },
+      data: { pausedReason: reason, lockedUntil: null, nextRunAt: nextRunAt({ frequency: s.frequency, hour: s.hour, minute: s.minute, weekday: s.weekday, monthDay: s.monthDay }) },
+    });
+    await this.alert({
+      dedupeKey: `schedule-paused:${id}:${reason}`,
+      kind: "SCHEDULE_PAUSED",
+      severity: null,
+      title: `Teste regular pausado em ${s.repository.name}`,
+      body: `${reason}. Nada foi testado. Ajuste em Segurança → Alvos${s.target ? ` (${s.target.value || s.target.url})` : ""}.`,
+      repositoryId: s.repositoryId,
+    });
+  }
+
+  async updateSchedule(id: string, patch: { enabled?: boolean; hour?: number; minute?: number; weekday?: number | null; monthDay?: number | null; targetId?: string | null }) {
     const s = await this.db.securitySchedule.findUniqueOrThrow({ where: { id } });
+    if (patch.targetId) {
+      const t = await this.db.securityTarget.findUnique({ where: { id: patch.targetId } });
+      if (!t || t.repositoryId !== s.repositoryId || t.archivedAt) throw new Error("Escolha um alvo ativo deste mesmo projeto.");
+    }
     const spec: ScheduleSpec = {
       frequency: s.frequency,
       hour: patch.hour ?? s.hour,
@@ -599,7 +793,15 @@ export class PrismaSecurity implements SecurityPort {
     if (spec.monthDay != null && (spec.monthDay < 1 || spec.monthDay > 28)) throw new Error("Dia do mês: de 1 a 28.");
     return this.db.securitySchedule.update({
       where: { id },
-      data: { enabled: patch.enabled ?? s.enabled, hour: spec.hour, minute: spec.minute, weekday: spec.weekday ?? null, monthDay: spec.monthDay ?? null, nextRunAt: nextRunAt(spec) },
+      data: {
+        enabled: patch.enabled ?? s.enabled,
+        hour: spec.hour,
+        minute: spec.minute,
+        weekday: spec.weekday ?? null,
+        monthDay: spec.monthDay ?? null,
+        nextRunAt: nextRunAt(spec),
+        ...(patch.targetId !== undefined ? { targetId: patch.targetId, pausedReason: null } : {}),
+      },
     });
   }
 
@@ -617,32 +819,11 @@ export class PrismaSecurity implements SecurityPort {
     return claimed;
   }
 
-  async scheduleDone(id: string, scanId: string | null, status: "PASSED" | "BLOCKED" | "ERROR") {
+  async scheduleDone(id: string, scanId: string | null, status: "PASSED" | "BLOCKED" | "ERROR" | "STOPPED") {
     const s = await this.db.securitySchedule.findUniqueOrThrow({ where: { id } });
     await this.db.securitySchedule.update({
       where: { id },
       data: { lastRunAt: new Date(), lastScanId: scanId, lastStatus: status, lockedUntil: null, nextRunAt: nextRunAt(s, new Date()) },
     });
-  }
-
-  async addTarget(p: { repositoryId: string; url: string; label: string; by: string }) {
-    let u: URL;
-    try {
-      u = new URL(p.url.trim());
-    } catch {
-      throw new Error("URL inválida.");
-    }
-    if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Só http(s).");
-    if (u.username || u.password) throw new Error("Não coloque usuário/senha na URL do alvo.");
-    u.hash = "";
-    return this.db.securityTarget.upsert({
-      where: { repositoryId_url: { repositoryId: p.repositoryId, url: u.toString() } },
-      create: { repositoryId: p.repositoryId, url: u.toString(), label: p.label.trim().slice(0, 80), createdBy: p.by, enabled: true },
-      update: { enabled: true, label: p.label.trim().slice(0, 80) },
-    });
-  }
-
-  async removeTarget(id: string) {
-    await this.db.securityTarget.delete({ where: { id } });
   }
 }

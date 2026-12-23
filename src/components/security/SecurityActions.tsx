@@ -199,54 +199,11 @@ export function ScheduleEditor({
   );
 }
 
-/** Alvos autorizados para o DAST (allow-list). */
-export function TargetForm({ repositoryId }: { repositoryId: string }) {
-  const a = useAction();
-  const [url, setUrl] = useState("");
-  const [label, setLabel] = useState("");
-  return (
-    <form
-      className="flex flex-wrap items-center gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void a.run(() => send("/api/security/targets", "POST", { repositoryId, url, label }), "Alvo autorizado.").then(() => {
-          setUrl("");
-          setLabel("");
-        });
-      }}
-    >
-      <input className="input !w-64 !py-1.5 text-xs" type="url" placeholder="https://preview.seu-projeto.com" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="URL do alvo" required />
-      <input className="input !w-40 !py-1.5 text-xs" placeholder="Rótulo (opcional)" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Rótulo" />
-      <button className="btn-ghost !py-1.5 text-xs" disabled={a.busy || url.length < 8}>
-        Autorizar alvo
-      </button>
-      {a.error && <span className="text-xs text-rose-300">{a.error}</span>}
-    </form>
-  );
-}
-
-export function RemoveTarget({ id }: { id: string }) {
-  const a = useAction();
-  return (
-    <button className="text-xs text-rose-300 hover:underline" disabled={a.busy} onClick={() => a.run(() => send(`/api/security/targets/${id}`, "DELETE"))}>
-      remover
-    </button>
-  );
-}
-
 export function AckAlert({ id, label = "Marcar como visto" }: { id: string; label?: string }) {
   const a = useAction();
   return (
     <button className="btn-ghost !px-2 !py-1 text-xs" disabled={a.busy} onClick={() => a.run(() => send(`/api/security/alerts/${id}`, "POST"))}>
       {label}
-    </button>
-  );
-}
-
-export function PrintButton() {
-  return (
-    <button className="btn-primary print:hidden" onClick={() => window.print()}>
-      Imprimir / salvar em PDF
     </button>
   );
 }

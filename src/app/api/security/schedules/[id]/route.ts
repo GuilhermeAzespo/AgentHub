@@ -11,6 +11,8 @@ const schema = z.object({
   minute: z.number().int().min(0).max(59).optional(),
   weekday: z.number().int().min(0).max(6).nullable().optional(),
   monthDay: z.number().int().min(1).max(28).nullable().optional(),
+  /** alvo da rotina (null = só código) */
+  targetId: z.string().min(1).nullable().optional(),
 });
 
 /** Ajusta frequência/horário de um teste regular (fuso America/Sao_Paulo). */

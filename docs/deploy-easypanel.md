@@ -152,6 +152,30 @@ Para ligar com isolamento de verdade, rode os testes num serviço separado (um c
 ### Atualizando uma instalação existente
 A migration `20261223090000_security` cria as tabelas de segurança no próximo deploy (só acrescenta). Para os agentes **Rex** e **Bia** aparecerem no escritório e no organograma, rode o seed uma vez: `RUN_SEED=true` + deploy (e depois volte para `false`), ou `node prisma/seed.mjs` no **Console**.
 
+### Alvos direcionados e relatório em PDF (migration `20261224090000_security_targets`)
+
+A migration só **acrescenta** e roda sozinha no próximo deploy:
+
+- **Tabelas novas:** empresa, histórico de DNS, auditoria de alvos e relatórios PDF.
+- **Colunas novas** em alvos, execuções, achados e agendas.
+
+**Migração dos alvos existentes, sem perda:**
+
+- Cada alvo antigo (ex.: `https://financas.azespo.com.br/`) vira um alvo do tipo **URL completa** no mesmo projeto. Protocolo, host, porta e caminho são extraídos da URL. Quem cadastrou vira o responsável.
+- A autorização fica **pendente de confirmação**, porque o cadastro antigo não guardava quem autorizou nem a validade. Até você registrá-la em **Segurança → Alvos**, o teste dinâmico desse alvo fica bloqueado e só a parte de código roda.
+- As agendas do projeto passam a apontar para esse alvo.
+- Execuções e achados antigos de DAST ficam ligados a ele, com host, porta e fase.
+- Fica uma entrada "alvo migrado" na auditoria.
+
+**PDF:** gerado no servidor com `pdf-lib`, sem Chrome nem dependência do sistema. Cada versão fica no Postgres (tabela `SecurityReport`) com SHA-256. Não é preciso volume novo.
+
+**Credencial de teste (opcional, para o teste autenticado):**
+
+- Crie no serviço uma variável `SECURITY_CRED_<NOME>` com o valor no formato `Header: valor`, por exemplo um header `Authorization` com um token de **teste**.
+- No alvo, informe só o nome `SECURITY_CRED_<NOME>`.
+- O valor nunca é gravado no banco, no log, na tela ou no relatório.
+- Use uma conta de teste com o mínimo de permissão.
+
 ### Variáveis novas (todas opcionais)
 
 ```env
@@ -179,7 +203,7 @@ SECURITY_OSV_API=false
   5. Defina limites de **CPU/memória** do `worker` na aba **Resources** (ex.: 1 vCPU, 1 GB).
 
 ### Ferramentas abertas (opcionais)
-Sem nada instalado, o portão roda as **verificações embutidas** (segredos, SAST com CWE e prompt injection, dependências sem versão fixa/sem lockfile, SBOM CycloneDX, licenças, Dockerfile/compose/GitHub Actions e DAST passivo nos alvos autorizados) e o relatório lista cada ferramenta externa como **"não instalada"**. Para ativá-las, estenda a imagem (ex.: num `Dockerfile.security` usado pelo `worker`):
+Sem nada instalado, o portão roda as **verificações embutidas** (segredos, SAST com CWE e prompt injection, dependências sem versão fixa/sem lockfile, SBOM CycloneDX, licenças, Dockerfile/compose/GitHub Actions e o DAST direcionado do AgentHub nos alvos com autorização válida) e o relatório lista cada ferramenta externa como **"não instalada"**. Para ativá-las, estenda a imagem (ex.: num `Dockerfile.security` usado pelo `worker`):
 
 ```dockerfile
 FROM <imagem do app>
@@ -192,11 +216,17 @@ RUN apk add --no-cache python3 py3-pip curl \
 USER nextjs
 ```
 
-Confira as versões e os checksums nas páginas oficiais antes de usar. O OWASP ZAP (varredura ativa) não está integrado nesta versão: o teste semanal roda o DAST passivo do AgentHub (headers, cookies, TLS, `/.env` e `/.git` expostos) e o relatório diz isso.
+Confira as versões e os checksums nas páginas oficiais antes de usar. O OWASP ZAP (varredura ativa) não está integrado nesta versão: o teste semanal roda a checagem rápida do AgentHub no alvo da agenda (DNS, TLS, headers, cookies, `/.env` e `/.git` expostos, CORS), só leitura e sem payload de ataque, e o relatório diz isso.
 
 ### Isolamento
 - As ferramentas rodam sem shell, com **ambiente limpo** (nenhuma variável do AgentHub: nada de `DATABASE_URL`, `GITHUB_TOKEN` ou chaves de IA), numa pasta própria da varredura, com timeout e limite de saída.
-- O teste dinâmico só acessa URLs da lista **Segurança → Alvos autorizados** do projeto (só `http/https`, sem credenciais na URL), apenas com `GET` e sondas mínimas; nunca sites de terceiros. Cada execução fica registrada no histórico.
+- O teste dinâmico só acessa alvos de **Segurança → Alvos** com **autorização válida**. Ele fica dentro do escopo (caminho base, incluídos/excluídos, subdomínios) e dos limites (req/s, concorrência, janela, duração), usa só `GET` e sondas mínimas e nunca acessa sites de terceiros.
+- **Rede e redirecionamento:**
+  - o DNS é resolvido uma vez e a conexão fica presa ao IP validado;
+  - redirecionamento para outro domínio é registrado e **não** seguido;
+  - metadados de nuvem, loopback e faixas reservadas são sempre bloqueados;
+  - rede privada só com alvo **Interno** confirmado por um administrador.
+- Cada execução fica registrada no histórico e na auditoria do alvo, e pode ser interrompida.
 - Evidências são sempre mascaradas; o Rex usa provas de conceito seguras (ex.: `alert(document.domain)`), sem exfiltrar nada.
 - Rex e Bia usam a IA só para análise, triagem e relatório, dentro do limite de custo da missão; o conteúdo do repositório é tratado como **não confiável** (tentativas de prompt injection viram achado).
 

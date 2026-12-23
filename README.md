@@ -48,6 +48,7 @@ npm run dev                      # http://localhost:3000
 ```bash
 npm test          # Vitest: orquestração, permissões, aprovações, limites, login, datas, escritório, segurança
 npx vitest run tests/security.test.ts   # só o portão de segurança (Rex/Bia, aceite de risco, agenda)
+npx vitest run tests/security-target.test.ts tests/security-report.test.ts   # alvos (DNS/IP/URL, bloqueios, escopo, limites, parada) e PDF
 npm run typecheck
 npm run build     # build de produção (standalone)
 ```
@@ -275,19 +276,62 @@ A Vera devolve a 1ª versão do Kai, ele acrescenta os testes, e os comandos apa
 |---|---|---|
 | Por entrega/PR | sempre | o portão completo acima |
 | Diário | todo dia às 03:00 | segredos, dependências novas vulneráveis e licenças; crítico abre uma missão de correção (esperando sua aprovação) e avisa |
-| Semanal | domingo às 04:00 | DAST passivo no alvo autorizado: headers, cookies, TLS e superfície exposta |
+| Semanal | domingo às 04:00 | checagem rápida no alvo da agenda: DNS, TLS, headers, cookies e superfície exposta |
 | Mensal | dia 1 às 05:00 | exercício mais profundo do Rex + relatório e plano de correção da Bia |
 | Por release | depois de cada merge | checagem final (e reteste do que a missão corrigiu) |
 
-Há botão **Rodar testes de segurança agora** por projeto (e **Checagem de release**) e por entrega (aba Segurança). Histórico de execuções e próxima execução ficam visíveis no painel.
+Cada agenda aponta para um **alvo** (seletor na própria agenda). Sem alvo, só a parte de código roda. Se a autorização do alvo vencer, ou se o alvo for desativado ou mudar de host, a agenda **pausa**, avisa e mostra o motivo. Ela volta sozinha quando a autorização é registrada de novo.
 
-**Painel `/seguranca`:** visão por projeto (score, status, abertos por severidade, tendência, próximas execuções), avisos, lista de achados com filtros (projeto, severidade, status, responsável) e detalhe com evidência mascarada, impacto, recomendação da Bia, prazo e histórico. Cada execução mostra ferramentas, duração, escopo testado e log, e exporta o relatório em **Markdown** ou **PDF** (versão para impressão) e o **SBOM**.
+**Alvos** (`/seguranca/alvos`): o que pode ser testado, por projeto e empresa.
+
+- **Tipos:** DNS/FQDN (com ou sem `https://`; o caminho é tirado do DNS), IP (IPv4 ou IPv6, um por vez) ou URL completa. O formulário mostra a **URL final** antes de salvar: minúsculas, sem ponto final, IDN em punycode, IPv6 canônico, sem `?query`.
+- **Recusados:** texto livre, espaços, curingas `*`, listas, faixas CIDR (`/24`), intervalos de IP, `usuário:senha@` e esquemas que não sejam http/https.
+- **Cadastro:** ambiente (produção, homologação, desenvolvimento, interno), responsável e **autorização**: quem autorizou, data e validade (máx. 365 dias). Sem autorização válida, **nenhum teste dinâmico roda**.
+- **Escopo:** passivo, DAST seguro, autenticado, portas; caminhos incluídos/excluídos; subdomínios.
+- **Limites:** req/s, concorrência, janela de horário (Brasília) e duração máxima.
+- **Credencial de teste:** só o **nome** de uma variável do servidor, `SECURITY_CRED_<NOME>`. O valor nunca aparece na tela, no log ou no relatório.
+- **Bloqueios de rede:** metadados de nuvem (`169.254.169.254`, `metadata.google.internal`…), loopback, multicast e faixas de documentação são **sempre** bloqueados. Rede privada, CGNAT e link-local só com ambiente **Interno**, autorização reforçada (documento descrito) e **confirmação de um administrador**.
+- **Testar conexão:** resolve o DNS, mostra os IPs e a classe de cada um, verifica TLS e faz **uma** requisição GET identificada.
+- **Histórico e auditoria:** o **histórico de DNS** avisa quando os IPs mudam muito. A **auditoria** registra quem criou, editou, autorizou, testou, iniciou e interrompeu.
+- **Arquivar** nunca apaga histórico.
+
+**Checagem direcionada:** o botão **Rodar checagem** (por projeto ou no alvo) abre uma confirmação com:
+
+- empresa/projeto, alvo, IPs resolvidos agora, ambiente e validade da autorização;
+- o **perfil**: Rápida, Completa, Release ou Somente código/repositório;
+- a lista do que vai rodar, os limites e o que bloqueia.
+
+Durante a execução, a tela mostra o progresso **por fase** ("Resolvendo DNS", "Verificando TLS e headers", "Mapeando superfície exposta", "Triagem da Bia", "Gerando relatório"…) e tem o botão **Interromper checagem**.
+
+O tráfego:
+
+- usa o User-Agent `AgentHub-Security/1.0`;
+- conecta no IP já validado (DNS resolvido uma vez, sem rebinding);
+- respeita escopo, req/s, concorrência, janela e duração;
+- **não segue** redirecionamento para outro domínio: ele vira um achado informativo.
+
+Cada achado guarda o alvo (host, IP, porta, caminho e fase), com a evidência mascarada.
+
+**Relatório em PDF:** é gerado no servidor, sem navegador, ao fim de cada checagem.
+
+- **Onde baixar:** botão **Baixar relatório em PDF** na execução, no histórico, no painel e na aba Segurança da entrega. Execuções antigas geram o PDF na hora e podem ser **regeneradas**.
+- **Conteúdo** (no modelo aprovado): capa com score e status, identificação, recomendações prioritárias, resumo executivo, distribuição por severidade, escopo e método, plano de ação, todas as falhas por escrito, conclusão da Bia e apêndice com rotina e alvos.
+- **Armazenamento:** cada versão fica guardada com **SHA-256** e data, com o nome `relatorio-seguranca-<empresa>-<alvo>-<data>.pdf`.
+- **Simulação:** relatórios de simulação levam SIMULAÇÃO no nome e em todas as páginas.
+
+**Painel `/seguranca`:** cada projeto mostra:
+
+- empresa, **alvo atual** (com o estado da autorização), última execução e **o que bloqueia**;
+- as **3 recomendações mais urgentes**, score, abertos por severidade e tendência;
+- as agendas com alvo e motivo de pausa, e o botão do PDF.
+
+Também há avisos, lista de achados com filtros (projeto, severidade, status, responsável) e detalhe do achado: alvo testado, evidência mascarada, impacto, recomendação e **critério de reteste** da Bia, prazo e histórico. Cada execução mostra alvo, fases, ferramentas, duração, escopo e log, e exporta **PDF**, **Markdown** e o **SBOM**.
 
 **Avisos:** achado crítico/alto novo, teste regular bloqueado ou com erro e aceite de risco vencido criam um aviso no app (selo no menu **Segurança** e bloco em **Aprovações**), sem repetir o aviso do mesmo achado enquanto nada mudar.
 
 **No escritório**, Rex e Bia ficam numa ala de Segurança anexa à direita, lado a lado (lado vermelho e lado azul, discretos). Rex tem o quadro de ameaças e prefere o café; Bia tem o painel de monitoramento e prefere a janela. Durante uma varredura os dois ficam sentados, com a tela e o quadro em atividade.
 
-**Isolamento:** as ferramentas rodam sem shell, com ambiente limpo (nenhuma variável/segredo do AgentHub), timeout e limite de saída; o teste dinâmico só acessa os **alvos autorizados** do projeto (allow-list), nunca sites de terceiros, e cada execução é registrada. Detalhes, variáveis e o serviço `worker` opcional: [docs/deploy-easypanel.md](docs/deploy-easypanel.md#segurança-rex-red-team-e-bia-blue-team).
+**Isolamento:** as ferramentas rodam sem shell, com ambiente limpo (nenhuma variável/segredo do AgentHub), timeout e limite de saída; o teste dinâmico só acessa **alvos cadastrados com autorização válida**, dentro do escopo e dos limites, nunca sites de terceiros, e cada execução é registrada. Detalhes, variáveis e o serviço `worker` opcional: [docs/deploy-easypanel.md](docs/deploy-easypanel.md#segurança-rex-red-team-e-bia-blue-team).
 
 **Modo simulação:** a entrega de exemplo passa pelo ciclo completo. O Rex encontra um **XSS alto** real no código de exemplo, a Bia confirma, o Kai corrige (com teste de regressão) e o reteste fecha o achado; um **médio** (CSP ausente no preview) fica agendado para o Otto; e um segredo de documentação é descartado pela Bia como **falso positivo**. Tudo marcado como SIMULAÇÃO.
 
@@ -319,11 +363,18 @@ Todas as rotas exigem sessão, exceto `/api/health`, `/api/auth/login` e `/api/p
 | GET | `/api/deliveries/:id/file?path=` | conteúdo de um arquivo do workspace (somente leitura) |
 | GET | `/api/deliveries/:id/tests/:runId` | log completo de um comando |
 | POST | `/api/deliveries/demo` | modo simulação: cria e roda a entrega de exemplo |
-| POST | `/api/security/scans` | `{ "repositoryId" \| "workspaceId", "kind"?: "MANUAL" \| "RELEASE" }`: roda os testes de segurança agora (em segundo plano) |
-| GET | `/api/security/scans/:id/report.md\|sbom.json` | relatório em Markdown / SBOM CycloneDX |
+| POST | `/api/security/scans` | `{ "repositoryId" \| "workspaceId", "kind"?, "profile"?: "quick" \| "full" \| "release" \| "code", "targetId"? }`: roda a checagem em segundo plano e devolve `scanId` (perfis dinâmicos exigem alvo com autorização válida) |
+| POST | `/api/security/scans/:id/stop` | interrompe a execução |
+| GET | `/api/security/scans/:id/report.pdf\|report.md\|sbom.json` | relatório em PDF (gera se faltar; `?ver=1` abre no navegador; header `X-Report-SHA256`) / Markdown / SBOM CycloneDX |
+| POST | `/api/security/scans/:id/report` | gera o PDF de novo (nova versão com hash) |
 | POST | `/api/security/findings/:id` | `{ "action": "accept_risk", "justification", "until": "AAAA-MM-DD" }`, `{ "action": "false_positive", "justification" }` ou `{ "action": "reopen" }` |
-| PATCH | `/api/security/schedules/:id` | `{ enabled?, hour?, minute?, weekday?, monthDay? }` |
-| POST/DELETE | `/api/security/targets` · `/api/security/targets/:id` | autoriza / remove alvo do teste dinâmico |
+| PATCH | `/api/security/schedules/:id` | `{ enabled?, hour?, minute?, weekday?, monthDay?, targetId? }` |
+| POST | `/api/security/targets` | cadastra alvo (`kind`: `FQDN` \| `IP` \| `URL`, `value`, ambiente, escopo, limites, `credentialRef`, `authorization`?) |
+| PATCH/DELETE | `/api/security/targets/:id` | edita (mudar host/porta zera a autorização) ou liga/desliga / arquiva (sem apagar histórico) |
+| POST | `/api/security/targets/:id/authorize` | `{ authorizedBy, authorizedAt, expiresAt, note? }` ou, admin, `{ "confirmInternal": true }` |
+| POST | `/api/security/targets/:id/check` | Testar conexão (DNS, IPs, TLS, 1 requisição) |
+| GET | `/api/security/targets/:id/preflight` | dados da tela de confirmação |
+| POST | `/api/security/targets/demo` | modo simulação: alvo de exemplo `app.exemplo.test` |
 | POST | `/api/security/alerts/:id` | marca aviso como visto (`all` = todos) |
 | POST | `/api/llm/settings` | (admin) perfil, modelos, roteamento, tetos, ritmo, orçamento e preços; nunca recebe nem devolve chaves |
 | POST/DELETE | `/api/llm/keys` | (admin) `{ provider, key }` salva cifrada / `{ provider }` remove; a resposta nunca contém a chave |

@@ -127,26 +127,26 @@ model Department {
 }
 
 model Agent {
-  id               String                @id @default(cuid())
-  slug             String                @unique
+  id               String        @id @default(cuid())
+  slug             String        @unique
   name             String
   role             String
   specialty        String
   description      String
   responsibilities String[]
-  model            String                @default("mock-1")
-  autonomy         AutonomyLevel         @default(MEDIUM)
-  status           AgentStatus           @default(ONLINE)
-  isOrchestrator   Boolean               @default(false)
-  isReviewer       Boolean               @default(false)
-  avatarColor      String                @default("#22d3ee")
-  order            Int                   @default(0)
+  model            String        @default("mock-1")
+  autonomy         AutonomyLevel @default(MEDIUM)
+  status           AgentStatus   @default(ONLINE)
+  isOrchestrator   Boolean       @default(false)
+  isReviewer       Boolean       @default(false)
+  avatarColor      String        @default("#22d3ee")
+  order            Int           @default(0)
 
-  departmentId     String
-  department       Department            @relation(fields: [departmentId], references: [id])
-  reportsToId      String?
-  reportsTo        Agent?                @relation("OrgChart", fields: [reportsToId], references: [id])
-  reports          Agent[]               @relation("OrgChart")
+  departmentId String
+  department   Department @relation(fields: [departmentId], references: [id])
+  reportsToId  String?
+  reportsTo    Agent?     @relation("OrgChart", fields: [reportsToId], references: [id])
+  reports      Agent[]    @relation("OrgChart")
 
   permissions      AgentToolPermission[]
   assignedTasks    Task[]                @relation("TaskAssignee")
@@ -163,8 +163,8 @@ model Agent {
   codeReviews      CodeReview[]          @relation("CodeReviewer")
   securityFindings SecurityFinding[]     @relation("FindingAssignee")
 
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model Tool {
@@ -197,104 +197,104 @@ model AgentToolPermission {
 // ---------------------------------------------------------------
 
 model Mission {
-  id             String          @id @default(cuid())
-  title          String
-  objective      String
-  context        String          @default("")
-  deadline       DateTime?
-  autonomy       MissionAutonomy @default(SUPERVISED)
-  status         MissionStatus   @default(DRAFT)
+  id        String          @id @default(cuid())
+  title     String
+  objective String
+  context   String          @default("")
+  deadline  DateTime?
+  autonomy  MissionAutonomy @default(SUPERVISED)
+  status    MissionStatus   @default(DRAFT)
 
   // Proteções contra loop infinito / custo descontrolado
-  costLimitUsd   Float           @default(1)
-  tokenLimit     Int             @default(200000)
-  maxIterations  Int             @default(20)
-  iterations     Int             @default(0)
+  costLimitUsd  Float @default(1)
+  tokenLimit    Int   @default(200000)
+  maxIterations Int   @default(20)
+  iterations    Int   @default(0)
 
-  totalTokens    Int             @default(0)
-  totalCostUsd   Float           @default(0)
-  provider       String          @default("mock")
+  totalTokens  Int    @default(0)
+  totalCostUsd Float  @default(0)
+  provider     String @default("mock")
 
   // Tetos de uso dos modelos (perfil free/paid). Ao bater, pausa e pede decisão.
-  maxCalls         Int           @default(60)
-  maxCallsPerAgent Int           @default(25)
-  maxInputTokens   Int           @default(400000)
-  maxOutputTokens  Int           @default(100000)
-  maxMinutes       Int           @default(45)
-  calls            Int           @default(0)
-  inputTokens      Int           @default(0)
-  outputTokens     Int           @default(0)
+  maxCalls         Int       @default(60)
+  maxCallsPerAgent Int       @default(25)
+  maxInputTokens   Int       @default(400000)
+  maxOutputTokens  Int       @default(100000)
+  maxMinutes       Int       @default(45)
+  calls            Int       @default(0)
+  inputTokens      Int       @default(0)
+  outputTokens     Int       @default(0)
   /// tempo somado das chamadas aos modelos (inclui espera por cota)
-  modelMs          Int           @default(0)
+  modelMs          Int       @default(0)
   /// Missão sensível: não usa provedor gratuito cujo termo permite usar o conteúdo.
-  sensitive        Boolean       @default(false)
+  sensitive        Boolean   @default(false)
   /// Decisão do usuário: liberou provedor com uso de dados nesta missão sensível.
-  allowDataUse     Boolean       @default(false)
+  allowDataUse     Boolean   @default(false)
   /// Pausa por cota gratuita: motivo e previsão de retomada automática.
   waitReason       String?
   resumeAt         DateTime?
   llmCalls         LlmCall[]
-  planSummary    String?
-  result         String?
-  startedAt      DateTime?
-  completedAt    DateTime?
+  planSummary      String?
+  result           String?
+  startedAt        DateTime?
+  completedAt      DateTime?
 
-  tasks          Task[]
-  messages       Message[]
-  approvals      Approval[]
-  runs           Run[]
-  memories       Memory[]
-  events         Event[]
+  tasks            Task[]
+  messages         Message[]
+  approvals        Approval[]
+  runs             Run[]
+  memories         Memory[]
+  events           Event[]
   /// Workspace de código (só em missões de desenvolvimento).
-  workspace      MissionWorkspace?
+  workspace        MissionWorkspace?
   securityScans    SecurityScan[]
   securityFindings SecurityFinding[]
 
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([status])
 }
 
 model Task {
-  id                 String           @id @default(cuid())
+  id                 String     @id @default(cuid())
   missionId          String
-  mission            Mission          @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  mission            Mission    @relation(fields: [missionId], references: [id], onDelete: Cascade)
   key                String
   title              String
   description        String
   acceptanceCriteria String
-  order              Int              @default(0)
-  priority           Int              @default(2)
-  status             TaskStatus       @default(TODO)
+  order              Int        @default(0)
+  priority           Int        @default(2)
+  status             TaskStatus @default(TODO)
 
-  assigneeId         String
-  assignee           Agent            @relation("TaskAssignee", fields: [assigneeId], references: [id])
-  reviewerId         String?
-  reviewer           Agent?           @relation("TaskReviewer", fields: [reviewerId], references: [id])
+  assigneeId String
+  assignee   Agent   @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  reviewerId String?
+  reviewer   Agent?  @relation("TaskReviewer", fields: [reviewerId], references: [id])
 
   /// Ferramenta que a tarefa precisa usar (opcional).
-  toolSlug           String?
+  toolSlug       String?
   /// Aprovação humana já concedida para a ação sensível desta tarefa.
-  actionApproved     Boolean          @default(false)
+  actionApproved Boolean @default(false)
 
-  attempts           Int              @default(0)
-  maxAttempts        Int              @default(3)
-  timeoutMs          Int              @default(60000)
-  output             String?
-  reviewNotes        String?
-  startedAt          DateTime?
-  completedAt        DateTime?
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  timeoutMs   Int       @default(60000)
+  output      String?
+  reviewNotes String?
+  startedAt   DateTime?
+  completedAt DateTime?
 
-  dependsOn          TaskDependency[] @relation("TaskDependsOn")
-  dependents         TaskDependency[] @relation("TaskDependents")
-  messages           Message[]
-  approvals          Approval[]
-  runs               Run[]
-  events             Event[]
+  dependsOn  TaskDependency[] @relation("TaskDependsOn")
+  dependents TaskDependency[] @relation("TaskDependents")
+  messages   Message[]
+  approvals  Approval[]
+  runs       Run[]
+  events     Event[]
 
-  createdAt          DateTime         @default(now())
-  updatedAt          DateTime         @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@unique([missionId, key])
   @@index([status])
@@ -348,45 +348,45 @@ model Approval {
 
 /// Uma execução (chamada ao provedor de IA) feita por um agente.
 model Run {
-  id           String    @id @default(cuid())
-  missionId    String
-  mission      Mission   @relation(fields: [missionId], references: [id], onDelete: Cascade)
-  taskId       String?
-  task         Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  agentId      String
-  agent        Agent     @relation(fields: [agentId], references: [id])
-  kind         RunKind
-  attempt      Int       @default(1)
-  provider     String
-  model        String
-  isMock       Boolean   @default(false)
-  status       RunStatus
-  inputTokens  Int       @default(0)
-  outputTokens Int       @default(0)
-  costUsd      Float     @default(0)
-  durationMs   Int       @default(0)
-  output       String?
-  error        String?
+  id             String    @id @default(cuid())
+  missionId      String
+  mission        Mission   @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  taskId         String?
+  task           Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  agentId        String
+  agent          Agent     @relation(fields: [agentId], references: [id])
+  kind           RunKind
+  attempt        Int       @default(1)
+  provider       String
+  model          String
+  isMock         Boolean   @default(false)
+  status         RunStatus
+  inputTokens    Int       @default(0)
+  outputTokens   Int       @default(0)
+  costUsd        Float     @default(0)
+  durationMs     Int       @default(0)
+  output         String?
+  error          String?
   /// Métricas do roteador de provedores (uma chamada lógica pode ter várias tentativas).
-  retries      Int       @default(0)
-  fallbacks    Int       @default(0)
-  quotaWaitMs  Int       @default(0)
-  contextTrimmed Int     @default(0)
-  cached       Boolean   @default(false)
-  errorKind    String?
-  startedAt    DateTime
-  finishedAt   DateTime
+  retries        Int       @default(0)
+  fallbacks      Int       @default(0)
+  quotaWaitMs    Int       @default(0)
+  contextTrimmed Int       @default(0)
+  cached         Boolean   @default(false)
+  errorKind      String?
+  startedAt      DateTime
+  finishedAt     DateTime
 
   @@index([missionId])
 }
 
 /// Cada tentativa de chamada a um provedor (performance por provedor/modelo/agente).
 model LlmCall {
-  id             String    @id @default(cuid())
+  id             String   @id @default(cuid())
   /// agrupa as tentativas de uma mesma chamada lógica
   callId         String
   missionId      String?
-  mission        Mission?  @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  mission        Mission? @relation(fields: [missionId], references: [id], onDelete: Cascade)
   taskId         String?
   agentSlug      String?
   purpose        String
@@ -399,18 +399,18 @@ model LlmCall {
   errorKind      String?
   httpStatus     Int?
   error          String?
-  isFallback     Boolean   @default(false)
-  retryIndex     Int       @default(0)
-  repair         Boolean   @default(false)
-  cached         Boolean   @default(false)
-  latencyMs      Int       @default(0)
-  waitMs         Int       @default(0)
-  inputTokens    Int       @default(0)
-  outputTokens   Int       @default(0)
-  costUsd        Float     @default(0)
-  contextTrimmed Int       @default(0)
+  isFallback     Boolean  @default(false)
+  retryIndex     Int      @default(0)
+  repair         Boolean  @default(false)
+  cached         Boolean  @default(false)
+  latencyMs      Int      @default(0)
+  waitMs         Int      @default(0)
+  inputTokens    Int      @default(0)
+  outputTokens   Int      @default(0)
+  costUsd        Float    @default(0)
+  contextTrimmed Int      @default(0)
   benchmarkId    String?
-  createdAt      DateTime  @default(now())
+  createdAt      DateTime @default(now())
 
   @@index([createdAt])
   @@index([missionId])
@@ -530,68 +530,71 @@ enum ReviewVerdict {
 
 /// Repositório conectado. O token do GitHub NUNCA fica aqui: vem de GITHUB_TOKEN no servidor.
 model Repository {
-  id            String             @id @default(cuid())
-  kind          RepositoryKind
-  name          String
+  id                String             @id @default(cuid())
+  kind              RepositoryKind
+  name              String
   /// owner/repo no GitHub (nulo em projeto novo).
-  owner         String?
-  repo          String?
-  defaultBranch String             @default("main")
-  description   String             @default("")
+  owner             String?
+  repo              String?
+  defaultBranch     String             @default("main")
+  description       String             @default("")
   /// Lista de comandos permitidos para teste/build (comparação exata, sem shell).
-  commands      String[]
+  commands          String[]
   /// Projeto de exemplo criado pelo modo simulação.
-  isDemo        Boolean            @default(false)
-  workspaces    MissionWorkspace[]
+  isDemo            Boolean            @default(false)
+  /// Empresa dona do projeto (aparece no relatório de segurança).
+  companyId         String?
+  company           Company?           @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  workspaces        MissionWorkspace[]
   securityScans     SecurityScan[]
   securityFindings  SecurityFinding[]
   securitySchedules SecuritySchedule[]
   securityTargets   SecurityTarget[]
-  createdAt     DateTime           @default(now())
-  updatedAt     DateTime           @updatedAt
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
   @@unique([owner, repo])
 }
 
 /// Workspace isolado de uma missão: pasta própria no volume + branch da missão.
 model MissionWorkspace {
-  id           String         @id @default(cuid())
-  missionId    String         @unique
-  mission      Mission        @relation(fields: [missionId], references: [id], onDelete: Cascade)
-  repositoryId String
-  repository   Repository     @relation(fields: [repositoryId], references: [id])
-  baseBranch   String
-  branch       String
+  id             String         @id @default(cuid())
+  missionId      String         @unique
+  mission        Mission        @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  repositoryId   String
+  repository     Repository     @relation(fields: [repositoryId], references: [id])
+  baseBranch     String
+  branch         String
   /// sha da branch base no momento da criação (GitHub).
-  baseSha      String?
+  baseSha        String?
   /// sha do último commit enviado ao GitHub na branch da missão.
-  headSha      String?
-  status       DeliveryStatus @default(IN_PROGRESS)
+  headSha        String?
+  status         DeliveryStatus @default(IN_PROGRESS)
   /// Arquivo de entrada do preview (ex.: index.html), quando houver.
-  previewEntry String?
+  previewEntry   String?
   /// Chave aleatória do link de preview (servido isolado, sem cookies do AgentHub).
-  previewKey   String         @unique
+  previewKey     String         @unique
   /// Problemas de integração (GitHub indisponível etc.), exibidos na tela.
-  remoteError  String?
-  reviewRounds Int            @default(0)
+  remoteError    String?
+  reviewRounds   Int            @default(0)
   /// rodadas do portão de segurança (varredura + Rex + Bia)
-  securityRounds Int          @default(0)
-  isSimulated  Boolean        @default(false)
-  decidedBy    String?
-  decidedAt    DateTime?
-  decisionNote String?
+  securityRounds Int            @default(0)
+  isSimulated    Boolean        @default(false)
+  decidedBy      String?
+  decidedAt      DateTime?
+  decisionNote   String?
 
-  changes      CodeChange[]
-  commits      Commit[]
-  pullRequest  PullRequest?
-  testRuns     TestRun[]
-  artifacts    Artifact[]
-  reviews      CodeReview[]
+  changes          CodeChange[]
+  commits          Commit[]
+  pullRequest      PullRequest?
+  testRuns         TestRun[]
+  artifacts        Artifact[]
+  reviews          CodeReview[]
   securityScans    SecurityScan[]
   securityFindings SecurityFinding[]
 
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([status])
 }
@@ -637,22 +640,22 @@ model Commit {
 }
 
 model PullRequest {
-  id            String            @id @default(cuid())
-  workspaceId   String            @unique
-  workspace     MissionWorkspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  status        PullRequestStatus @default(DRAFT)
-  title         String
-  body          String
-  number        Int?
-  url           String?
+  id                String            @id @default(cuid())
+  workspaceId       String            @unique
+  workspace         MissionWorkspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  status            PullRequestStatus @default(DRAFT)
+  title             String
+  body              String
+  number            Int?
+  url               String?
   /// pending | success | failure | none
-  checksStatus  String?
-  checksSummary String?
-  checkedAt     DateTime?
+  checksStatus      String?
+  checksSummary     String?
+  checkedAt         DateTime?
   /// motivo quando o PR não pode ser aberto (GitHub não configurado, projeto novo...)
   unavailableReason String?
-  createdAt     DateTime          @default(now())
-  updatedAt     DateTime          @updatedAt
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 }
 
 model TestRun {
@@ -691,18 +694,18 @@ model Artifact {
 }
 
 model CodeReview {
-  id            String           @id @default(cuid())
-  workspaceId   String
-  workspace     MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  round         Int
-  reviewerId    String?
-  reviewer      Agent?           @relation("CodeReviewer", fields: [reviewerId], references: [id])
-  verdict       ReviewVerdict
-  summary       String
-  approvedPoints String[]
-  risks         String[]
+  id               String           @id @default(cuid())
+  workspaceId      String
+  workspace        MissionWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  round            Int
+  reviewerId       String?
+  reviewer         Agent?           @relation("CodeReviewer", fields: [reviewerId], references: [id])
+  verdict          ReviewVerdict
+  summary          String
+  approvedPoints   String[]
+  risks            String[]
   requestedChanges String[]
-  createdAt     DateTime         @default(now())
+  createdAt        DateTime         @default(now())
 
   @@index([workspaceId, createdAt])
 }
@@ -731,6 +734,8 @@ enum SecurityScanStatus {
   BLOCKED
   /// a execução falhou (ferramenta, rede, timeout)
   ERROR
+  /// interrompida pelo usuário (botão "Parar execução")
+  STOPPED
 }
 
 enum Severity {
@@ -758,37 +763,53 @@ enum ScheduleFrequency {
 
 /// Uma execução de testes de segurança (ferramentas automáticas + Rex + Bia).
 model SecurityScan {
-  id           String             @id @default(cuid())
-  kind         SecurityScanKind
+  id             String             @id @default(cuid())
+  kind           SecurityScanKind
   /// entrega | reteste | agendado | manual | release
-  trigger      String
-  status       SecurityScanStatus @default(RUNNING)
-  round        Int                @default(1)
-  repositoryId String?
-  repository   Repository?        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  workspaceId  String?
-  workspace    MissionWorkspace?  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  missionId    String?
-  mission      Mission?           @relation(fields: [missionId], references: [id], onDelete: Cascade)
-  scheduleId   String?
+  trigger        String
+  status         SecurityScanStatus @default(RUNNING)
+  round          Int                @default(1)
+  repositoryId   String?
+  repository     Repository?        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  workspaceId    String?
+  workspace      MissionWorkspace?  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  missionId      String?
+  mission        Mission?           @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  scheduleId     String?
   /// o que foi testado (arquivos, alvo autorizado, escopo)
-  scope        String             @default("")
+  scope          String             @default("")
   /// [{name, kind, status: ran|unavailable|error|skipped|simulated, findings, durationMs, note}]
-  tools        Json               @default("[]")
+  tools          Json               @default("[]")
   /// contagem por severidade dos achados abertos ao fim da execução
-  counts       Json               @default("{}")
-  summary      String             @default("")
+  counts         Json               @default("{}")
+  summary        String             @default("")
   /// parecer da Bia (Blue Team)
-  verdict      String?
-  log          String             @default("")
+  verdict        String?
+  log            String             @default("")
   /// SBOM CycloneDX (JSON) gerado na varredura de dependências
-  sbom         Json?
-  costUsd      Float              @default(0)
-  isSimulated  Boolean            @default(false)
-  startedAt    DateTime           @default(now())
-  finishedAt   DateTime?
-  durationMs   Int                @default(0)
-  findings     SecurityFinding[]  @relation("FindingFirstScan")
+  sbom           Json?
+  costUsd        Float              @default(0)
+  isSimulated    Boolean            @default(false)
+  startedAt      DateTime           @default(now())
+  finishedAt     DateTime?
+  durationMs     Int                @default(0)
+  findings       SecurityFinding[]  @relation("FindingFirstScan")
+  /// alvo dinâmico desta execução (nulo = só código)
+  targetId       String?
+  target         SecurityTarget?    @relation(fields: [targetId], references: [id], onDelete: SetNull)
+  /// quick | full | release | code
+  profile        String             @default("")
+  /// fotografia do alvo no momento da execução (empresa, URL, IPs, autorização, escopo, limites)
+  targetSnapshot Json?
+  /// fase atual (dns | tls_headers | surface | auth | ports | code | red_team | triage | report)
+  phase          String?
+  /// [{key, label, status: pending|running|done|skipped|error|stopped, note, startedAt, finishedAt}]
+  phases         Json               @default("[]")
+  stopRequested  Boolean            @default(false)
+  stoppedBy      String?
+  /// quem pediu a execução (e-mail) ou "agenda"
+  requestedBy    String?
+  reports        SecurityReport[]
 
   @@index([repositoryId, startedAt])
   @@index([workspaceId, startedAt])
@@ -796,15 +817,15 @@ model SecurityScan {
 
 /// Achado de segurança. Evidência sempre mascarada (nunca o segredo real).
 model SecurityFinding {
-  id                String           @id @default(cuid())
+  id                String            @id @default(cuid())
   repositoryId      String?
-  repository        Repository?      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  repository        Repository?       @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
   workspaceId       String?
   workspace         MissionWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   missionId         String?
-  mission           Mission?         @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  mission           Mission?          @relation(fields: [missionId], references: [id], onDelete: Cascade)
   scanId            String
-  scan              SecurityScan     @relation("FindingFirstScan", fields: [scanId], references: [id], onDelete: Cascade)
+  scan              SecurityScan      @relation("FindingFirstScan", fields: [scanId], references: [id], onDelete: Cascade)
   lastSeenScanId    String?
   /// mesma falha = mesma impressão digital (deduplicação e reteste)
   fingerprint       String
@@ -819,29 +840,39 @@ model SecurityFinding {
   cvss              Float?
   severity          Severity
   /// arquivo:linha ou requisição (mascarado)
-  location          String           @default("")
-  evidence          String           @default("")
-  impact            String           @default("")
-  recommendation    String           @default("")
-  status            FindingStatus    @default(OPEN)
+  location          String            @default("")
+  evidence          String            @default("")
+  impact            String            @default("")
+  recommendation    String            @default("")
+  status            FindingStatus     @default(OPEN)
   /// a Bia já fez a triagem
-  triaged           Boolean          @default(false)
+  triaged           Boolean           @default(false)
   triageNote        String?
   assigneeAgentId   String?
-  assigneeAgent     Agent?           @relation("FindingAssignee", fields: [assigneeAgentId], references: [id])
+  assigneeAgent     Agent?            @relation("FindingAssignee", fields: [assigneeAgentId], references: [id])
   dueAt             DateTime?
   fixTaskId         String?
-  retestCount       Int              @default(0)
+  retestCount       Int               @default(0)
   riskAcceptedBy    String?
   riskAcceptedAt    DateTime?
   riskAcceptedUntil DateTime?
   riskJustification String?
   /// [{at, by, from, to, note}]
-  history           Json             @default("[]")
-  isSimulated       Boolean          @default(false)
+  history           Json              @default("[]")
+  isSimulated       Boolean           @default(false)
   fixedAt           DateTime?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  /// evidência ligada ao alvo (testes dinâmicos)
+  targetId          String?
+  targetHost        String?
+  targetIp          String?
+  targetPort        Int?
+  targetPath        String?
+  /// fase/ferramenta que encontrou (dns, tls_headers, surface, auth, ports, code...)
+  phase             String?
+  /// critério de reteste definido pela Bia
+  retestCriteria    String?
 
   @@index([repositoryId, status])
   @@index([workspaceId, status])
@@ -850,13 +881,13 @@ model SecurityFinding {
 
 /// Testes regulares por projeto (fuso America/Sao_Paulo).
 model SecuritySchedule {
-  id           String            @id @default(cuid())
+  id           String              @id @default(cuid())
   repositoryId String
-  repository   Repository        @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  repository   Repository          @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
   frequency    ScheduleFrequency
-  enabled      Boolean           @default(true)
-  hour         Int               @default(3)
-  minute       Int               @default(0)
+  enabled      Boolean             @default(true)
+  hour         Int                 @default(3)
+  minute       Int                 @default(0)
   /// 0 = domingo (semanal)
   weekday      Int?
   /// dia do mês (mensal), 1–28
@@ -867,25 +898,161 @@ model SecuritySchedule {
   lastStatus   SecurityScanStatus?
   /// trava para não rodar duas vezes em réplicas diferentes
   lockedUntil  DateTime?
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  /// alvo dinâmico desta rotina (nulo = só código)
+  targetId     String?
+  target       SecurityTarget?     @relation(fields: [targetId], references: [id], onDelete: SetNull)
+  /// motivo da pausa automática (ex.: autorização do alvo vencida)
+  pausedReason String?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
 
   @@unique([repositoryId, frequency])
   @@index([enabled, nextRunAt])
 }
 
-/// Alvos autorizados para testes dinâmicos (DAST). Nada fora desta lista é testado.
+enum TargetKind {
+  /// DNS/FQDN (ex.: financas.azespo.com.br)
+  FQDN
+  /// IPv4 ou IPv6 (um endereço; nada de faixa de rede)
+  IP
+  /// URL completa (https://host/caminho)
+  URL
+}
+
+enum TargetEnvironment {
+  PRODUCTION
+  STAGING
+  DEVELOPMENT
+  INTERNAL
+}
+
+/// Empresa dona de projetos e alvos (aparece no relatório).
+model Company {
+  id           String       @id @default(cuid())
+  name         String       @unique
+  repositories Repository[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+/// Alvo autorizado para testes dinâmicos (DNS/FQDN, IP ou URL). Nada fora do
+/// alvo e do escopo cadastrado é testado; sem autorização válida, nada dinâmico roda.
 model SecurityTarget {
   id           String      @id @default(cuid())
   repositoryId String?
   repository   Repository? @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  /// URL final normalizada (o que de fato é testado)
   url          String
   label        String      @default("")
   enabled      Boolean     @default(true)
   createdBy    String
   createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @default(now()) @updatedAt
+  /// desativado/arquivado (histórico preservado)
+  archivedAt   DateTime?
+
+  kind        TargetKind        @default(URL)
+  /// valor normalizado (host em minúsculas/punycode, IP canônico ou URL)
+  value       String            @default("")
+  /// host ASCII ou IP usado nas requisições
+  host        String            @default("")
+  protocol    String            @default("https")
+  port        Int               @default(443)
+  basePath    String            @default("/")
+  environment TargetEnvironment @default(PRODUCTION)
+  /// responsável técnico pelo alvo
+  owner       String            @default("")
+
+  // Autorização (sem autorização válida o alvo não é testado)
+  authorizedBy           String?
+  authorizedAt           DateTime?
+  authorizationExpiresAt DateTime?
+  authorizationNote      String?
+  /// administrador que confirmou alvo interno/privado
+  internalConfirmedBy    String?
+  internalConfirmedAt    DateTime?
+
+  // Escopo
+  /// passive | dast_safe | authenticated | ports
+  allowedTests    String[] @default(["passive", "dast_safe"])
+  includePaths    String[] @default([])
+  excludePaths    String[] @default([])
+  allowSubdomains Boolean  @default(false)
+  /// portas liberadas para a checagem de portas (além da porta do alvo)
+  allowedPorts    Int[]    @default([])
+
+  // Limites de execução
+  maxRps         Float   @default(2)
+  maxConcurrency Int     @default(2)
+  /// janela permitida "HH:MM" (horário de Brasília); nulos = qualquer hora
+  windowStart    String?
+  windowEnd      String?
+  maxDurationMin Int     @default(15)
+
+  /// Nome de um segredo do servidor (variável SECURITY_CRED_*). Nunca a senha.
+  credentialRef String?
+
+  /// IPs esperados (base para o alerta de mudança de DNS)
+  expectedIps     String[]  @default([])
+  lastResolvedIps String[]  @default([])
+  lastCheckedAt   DateTime?
+  /// resultado do último "Testar conexão"
+  lastCheck       Json?
+  /// alvo de exemplo do modo simulação (nunca recebe tráfego real)
+  isDemo          Boolean   @default(false)
+
+  resolutions SecurityTargetResolution[]
+  audits      SecurityTargetAudit[]
+  scans       SecurityScan[]
+  schedules   SecuritySchedule[]
 
   @@unique([repositoryId, url])
+}
+
+/// Histórico de resolução DNS do alvo (FQDN → IPs).
+model SecurityTargetResolution {
+  id       String         @id @default(cuid())
+  targetId String
+  target   SecurityTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  ips      String[]
+  /// os IPs mudaram muito em relação aos esperados/anteriores
+  changed  Boolean        @default(false)
+  note     String         @default("")
+  /// teste de conexão | execução | agenda
+  source   String         @default("")
+  at       DateTime       @default(now())
+
+  @@index([targetId, at])
+}
+
+/// Auditoria do alvo: quem cadastrou, alterou, autorizou e executou.
+model SecurityTargetAudit {
+  id       String         @id @default(cuid())
+  targetId String
+  target   SecurityTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  /// created | updated | authorized | internal_confirmed | checked | scan_started | scan_stopped | archived | migrated
+  action   String
+  by       String
+  detail   Json           @default("{}")
+  at       DateTime       @default(now())
+
+  @@index([targetId, at])
+}
+
+/// PDF gerado de uma execução (artefato com hash).
+model SecurityReport {
+  id          String       @id @default(cuid())
+  scanId      String
+  scan        SecurityScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  fileName    String
+  sha256      String
+  sizeBytes   Int
+  content     Bytes
+  isSimulated Boolean      @default(false)
+  generatedBy String
+  generatedAt DateTime     @default(now())
+
+  @@index([scanId, generatedAt])
 }
 
 /// Aviso para o usuário (sem repetir o mesmo aviso sem mudança: dedupeKey única).

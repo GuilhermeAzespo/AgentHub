@@ -155,9 +155,11 @@ function SecurityTab({ d, s }: { d: D; s: Awaited<ReturnType<typeof deliverySecu
             <a className="ml-auto text-cyan-300 hover:underline" href={`/api/security/scans/${last.id}/report.md`}>
               relatório .md
             </a>
-            <Link className="text-cyan-300 hover:underline" href={`/relatorio-seguranca/${last.id}`} target="_blank">
-              PDF
-            </Link>
+            {last.status !== "RUNNING" && (
+              <a className="text-cyan-300 hover:underline" href={`/api/security/scans/${last.id}/report.pdf`}>
+                Baixar relatório em PDF
+              </a>
+            )}
           </div>
         )}
       </Card>

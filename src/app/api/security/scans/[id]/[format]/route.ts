@@ -1,16 +1,40 @@
 import { NextResponse } from "next/server";
 import { isResponse, requireApiUser } from "@/auth/guard";
+import { getSecurityService } from "@/lib/runtime";
 import { prisma } from "@/persistence/db";
 import { scanReportMarkdown } from "@/security/report";
+import { latestScanReport } from "@/security/report-store";
 
 export const dynamic = "force-dynamic";
 
-/** Exporta o relatório (report.md) ou o SBOM CycloneDX (sbom.json) de uma execução. */
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string; format: string }> }) {
+/** Exporta o relatório (report.pdf ou report.md) ou o SBOM CycloneDX (sbom.json) de uma execução. */
+export async function GET(req: Request, { params }: { params: Promise<{ id: string; format: string }> }) {
   const user = await requireApiUser();
   if (isResponse(user)) return user;
   const { id, format } = await params;
   const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+  if (format === "report.pdf") {
+    const scan = await prisma.securityScan.findUnique({ where: { id }, select: { status: true } });
+    if (!scan) return NextResponse.json({ error: "Execução não encontrada" }, { status: 404 });
+    let r = await latestScanReport(prisma, id);
+    if (!r) {
+      if (scan.status === "RUNNING") return NextResponse.json({ error: "A execução ainda está rodando: o PDF sai automaticamente ao final." }, { status: 409 });
+      // Execução antiga, de antes do PDF: gera agora a partir dos dados salvos.
+      await getSecurityService().generateReport(id, user.email);
+      r = await latestScanReport(prisma, id);
+    }
+    if (!r) return NextResponse.json({ error: "PDF indisponível" }, { status: 500 });
+    const inline = new URL(req.url).searchParams.get("ver") === "1";
+    return new NextResponse(new Uint8Array(r.content), {
+      headers: {
+        ...headers,
+        "Content-Type": "application/pdf",
+        "Content-Length": String(r.sizeBytes),
+        "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${r.fileName}"`,
+        "X-Report-SHA256": r.sha256,
+      },
+    });
+  }
   if (format === "report.md") {
     try {
       const { fileName, markdown } = await scanReportMarkdown(prisma, id);

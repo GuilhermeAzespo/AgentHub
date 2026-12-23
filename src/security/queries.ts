@@ -1,6 +1,7 @@
 // Consultas das telas de segurança. SOMENTE NO SERVIDOR.
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/persistence/db";
+import { authorizationState } from "./target";
 import { countBySeverity, effectiveStatus, isActive, isBlocking, securityScore, SEVERITY_RANK, type FindingStatus, type Severity } from "./types";
 
 const OPEN_STATUSES: FindingStatus[] = ["OPEN", "IN_FIX", "AWAITING_RETEST", "RISK_ACCEPTED"];
@@ -18,14 +19,19 @@ export async function securityOverview() {
   const repos = await prisma.repository.findMany({
     orderBy: { createdAt: "asc" },
     include: {
-      securitySchedules: { orderBy: { frequency: "asc" } },
-      securityTargets: { orderBy: { createdAt: "asc" } },
-      securityScans: { orderBy: { startedAt: "desc" }, take: 12, select: { id: true, kind: true, status: true, startedAt: true, counts: true, isSimulated: true, trigger: true } },
+      company: { select: { id: true, name: true } },
+      securitySchedules: { orderBy: { frequency: "asc" }, include: { target: { select: { id: true, url: true, label: true } } } },
+      securityTargets: { where: { archivedAt: null }, orderBy: { createdAt: "asc" } },
+      securityScans: {
+        orderBy: { startedAt: "desc" },
+        take: 12,
+        select: { id: true, kind: true, status: true, startedAt: true, counts: true, isSimulated: true, trigger: true, profile: true, targetSnapshot: true, reports: { orderBy: { generatedAt: "desc" }, take: 1, select: { id: true, fileName: true, generatedAt: true } } },
+      },
     },
   });
   const findings = await prisma.securityFinding.findMany({
     where: { status: { in: OPEN_STATUSES } },
-    select: { repositoryId: true, severity: true, status: true, riskAcceptedUntil: true, isSimulated: true },
+    select: { id: true, repositoryId: true, severity: true, status: true, riskAcceptedUntil: true, isSimulated: true, title: true, recommendation: true, dueAt: true, targetHost: true, location: true },
   });
   const now = new Date();
   return repos.map((r) => {
@@ -51,7 +57,20 @@ export async function securityOverview() {
       trend,
       lastScan: r.securityScans[0] ?? null,
       schedules: r.securitySchedules,
-      targets: r.securityTargets,
+      targets: r.securityTargets.map((t) => ({ ...t, auth: authorizationState(t, now) })),
+      company: r.company?.name ?? null,
+      /** alvo atual: o primeiro ativo e autorizado; se não houver, o primeiro ativo */
+      currentTarget: (() => {
+        const list = r.securityTargets.filter((t) => t.enabled);
+        const t = list.find((x) => authorizationState(x, now).valid) ?? list[0] ?? null;
+        return t ? { ...t, auth: authorizationState(t, now) } : null;
+      })(),
+      /** as 3 recomendações mais urgentes (bloqueantes primeiro, depois severidade e prazo) */
+      urgent: mine
+        .filter((f) => effectiveStatus(f, now) !== "RISK_ACCEPTED")
+        .sort((a, b) => Number(isBlocking(b, now)) - Number(isBlocking(a, now)) || SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (a.dueAt?.getTime() ?? Infinity) - (b.dueAt?.getTime() ?? Infinity))
+        .slice(0, 3),
+      lastFinished: r.securityScans.find((s) => s.status !== "RUNNING") ?? null,
     };
   });
 }
@@ -88,7 +107,7 @@ export async function securityOwners() {
 }
 
 export async function recentScans(take = 15) {
-  return prisma.securityScan.findMany({ orderBy: { startedAt: "desc" }, take, include: { repository: { select: { name: true } }, mission: { select: { id: true, title: true } } } });
+  return prisma.securityScan.findMany({ orderBy: { startedAt: "desc" }, take, include: { repository: { select: { name: true } }, mission: { select: { id: true, title: true } }, target: { select: { url: true } } } });
 }
 
 export async function getFindingDetail(id: string) {
@@ -105,7 +124,15 @@ export async function getFindingDetail(id: string) {
 }
 
 export async function getScanDetail(id: string) {
-  return prisma.securityScan.findUnique({ where: { id }, include: { repository: { select: { id: true, name: true } }, mission: { select: { id: true, title: true } } } });
+  return prisma.securityScan.findUnique({
+    where: { id },
+    include: {
+      repository: { select: { id: true, name: true, company: { select: { name: true } } } },
+      mission: { select: { id: true, title: true } },
+      target: { select: { id: true, url: true, label: true } },
+      reports: { orderBy: { generatedAt: "desc" }, take: 10, select: { id: true, fileName: true, sha256: true, sizeBytes: true, isSimulated: true, generatedBy: true, generatedAt: true } },
+    },
+  });
 }
 
 /** Aba Segurança da entrega: execuções do portão e achados do workspace. */

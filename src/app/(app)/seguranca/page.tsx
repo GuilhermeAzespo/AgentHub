@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { Badge, Card, Empty, PageHeader, SectionTitle, dateTime } from "@/components/ui";
-import { FindingRow, ScanStatusBadge, SimBadge, Trend, scanKindLabel, scoreTone } from "@/components/security/bits";
-import { AckAlert, RemoveTarget, RunSecurityNow, ScheduleEditor, TargetForm } from "@/components/security/SecurityActions";
+import { AuthBadge, FindingRow, ScanStatusBadge, SecurityTabs, SimBadge, Trend, scanKindLabel, scoreTone } from "@/components/security/bits";
+import { AckAlert, ScheduleEditor } from "@/components/security/SecurityActions";
+import { RunTargetedScan, ScheduleTargetSelect } from "@/components/security/TargetActions";
 import { listFindings, openSecurityAlerts, recentScans, securityOverview, securityOwners } from "@/security/queries";
 import { describeSchedule, formatSP, FREQUENCY_LABEL, type Frequency } from "@/security/schedule";
 import { SEVERITY_LABEL, STATUS_LABEL, type Severity } from "@/security/types";
@@ -36,6 +37,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
         subtitle="Rex (Red Team) ataca e prova; Bia (Blue Team) faz a triagem, define a correção e valida o reteste. Achado crítico ou alto aberto bloqueia merge, entrega e deploy."
         actions={<AutoRefresh active={running} />}
       />
+      <SecurityTabs active="geral" />
 
       {simulated && (
         <div className="mb-6 rounded-xl border border-amber-400/30 bg-amber-400/[0.06] px-4 py-2.5 text-xs text-amber-200">
@@ -81,9 +83,12 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
           {overview.map((o) => (
             <Card key={o.repo.id} className={o.blocking ? "border-rose-400/30" : ""}>
               <div className="flex flex-wrap items-start gap-4">
-                <div>
-                  <div className="label">Projeto</div>
-                  <div className="mt-1 font-display text-lg font-semibold text-white">{o.repo.name}</div>
+                <div className="min-w-0">
+                  <div className="label">Empresa · projeto</div>
+                  <div className="mt-1 font-display text-lg font-semibold text-white">
+                    {o.company ? <span className="text-slate-300">{o.company} · </span> : null}
+                    {o.repo.name}
+                  </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                     {o.blocking ? <Badge tone="border-rose-400/50 text-rose-200">bloqueado: {o.blocking} crítico/alto</Badge> : <Badge tone="border-emerald-400/40 text-emerald-300">sem bloqueio</Badge>}
                     {o.accepted > 0 && <Badge tone="border-amber-400/40 text-amber-200">{o.accepted} risco(s) aceito(s)</Badge>}
@@ -95,6 +100,50 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                   <div className={`mt-1 font-display text-4xl font-bold ${scoreTone(o.score)}`}>{o.score}</div>
                 </div>
               </div>
+
+              <dl className="mt-4 grid grid-cols-[auto,1fr] gap-x-4 gap-y-1.5 text-sm">
+                <dt className="text-slate-500">Alvo atual</dt>
+                <dd className="min-w-0">
+                  {o.currentTarget ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <Link className="break-all font-mono text-xs text-cyan-300 hover:underline" href={`/seguranca/alvos/${o.currentTarget.id}`}>
+                        {o.currentTarget.url}
+                      </Link>
+                      <AuthBadge state={o.currentTarget.auth.state} label={o.currentTarget.auth.label} />
+                      {o.targets.length > 1 && <span className="text-xs text-slate-500">+{o.targets.length - 1} alvo(s)</span>}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">
+                      nenhum alvo: só o código é testado.{" "}
+                      <Link className="text-cyan-300 hover:underline" href={`/seguranca/alvos?projeto=${o.repo.id}`}>
+                        Cadastrar alvo
+                      </Link>
+                    </span>
+                  )}
+                </dd>
+                <dt className="text-slate-500">Última execução</dt>
+                <dd className="text-xs text-slate-300">
+                  {o.lastScan ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <ScanStatusBadge s={o.lastScan.status} />
+                      <Link className="text-cyan-300 hover:underline" href={`/seguranca/varreduras/${o.lastScan.id}`}>
+                        {scanKindLabel(o.lastScan.kind)} · {formatSP(o.lastScan.startedAt)}
+                      </Link>
+                    </span>
+                  ) : (
+                    "nenhuma"
+                  )}
+                </dd>
+                <dt className="text-slate-500">O que bloqueia</dt>
+                <dd className="text-xs text-slate-300">
+                  {o.blocking
+                    ? `${o.blocking} achado(s) crítico(s)/alto(s) em aberto: merge, entrega e deploy ficam bloqueados até a correção e o reteste da Bia.`
+                    : o.currentTarget && !o.currentTarget.auth.valid
+                      ? "Nada bloqueia a entrega, mas o teste dinâmico está parado: falta autorização válida do alvo."
+                      : "Nada bloqueia agora."}
+                </dd>
+              </dl>
+
               <div className="mt-4 grid grid-cols-4 gap-2 text-center">
                 {(["CRITICAL", "HIGH", "MEDIUM", "LOW"] as Severity[]).map((s) => (
                   <Link
@@ -107,19 +156,34 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                   </Link>
                 ))}
               </div>
+
+              {o.urgent.length > 0 && (
+                <>
+                  <div className="label mb-2 mt-5">As 3 recomendações mais urgentes</div>
+                  <ol className="grid gap-2">
+                    {o.urgent.map((f, i) => (
+                      <li key={f.id} className="flex gap-3 rounded-xl border-l-2 border-violet-400/70 bg-white/[0.02] px-3 py-2 text-xs">
+                        <span className="font-display text-sm font-bold text-violet-300">{i + 1}</span>
+                        <span className="min-w-0">
+                          <Link href={`/seguranca/achados/${f.id}`} className="block text-slate-100 hover:underline">
+                            {f.title}
+                          </Link>
+                          <span className="block text-slate-400">{f.recommendation || "Ver a recomendação no achado."}</span>
+                          <span className="block text-slate-500">
+                            {SEVERITY_LABEL[f.severity]}
+                            {f.dueAt ? ` · prazo ${formatSP(f.dueAt)}` : ""}
+                            {f.targetHost ? ` · ${f.targetHost}` : ""}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                 <span>
                   Tendência <Trend points={o.trend} />
-                </span>
-                <span>
-                  Última execução:{" "}
-                  {o.lastScan ? (
-                    <Link className="text-cyan-300 hover:underline" href={`/seguranca/varreduras/${o.lastScan.id}`}>
-                      {scanKindLabel(o.lastScan.kind)} · {formatSP(o.lastScan.startedAt)}
-                    </Link>
-                  ) : (
-                    "nenhuma"
-                  )}
                 </span>
               </div>
 
@@ -128,13 +192,15 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                 {o.schedules.map((s) => (
                   <li key={s.id} className="rounded-xl border border-white/[0.06] px-3 py-2 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full ${s.enabled ? "bg-emerald-400" : "bg-slate-600"}`} aria-hidden />
+                      <span className={`h-2 w-2 rounded-full ${s.enabled && !s.pausedReason ? "bg-emerald-400" : s.pausedReason ? "bg-amber-400" : "bg-slate-600"}`} aria-hidden />
                       <span className="text-slate-200">{FREQUENCY_LABEL[s.frequency as Frequency]}</span>
                       <span className="ml-auto text-slate-500">
                         {s.enabled ? `${describeSchedule({ ...s, frequency: s.frequency as Frequency })} · próxima ${formatSP(s.nextRunAt)}` : "desligado"}
                       </span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-slate-500">
+                      <span>alvo:</span>
+                      <ScheduleTargetSelect scheduleId={s.id} targetId={s.targetId} targets={o.targets.map((t) => ({ id: t.id, label: t.label ? `${t.label} (${t.host})` : t.url }))} />
                       {s.lastRunAt && (
                         <span>
                           última {formatSP(s.lastRunAt)} {s.lastStatus && <ScanStatusBadge s={s.lastStatus} />}
@@ -144,32 +210,23 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                         <ScheduleEditor s={{ id: s.id, frequency: s.frequency as Frequency, enabled: s.enabled, hour: s.hour, minute: s.minute, weekday: s.weekday, monthDay: s.monthDay }} />
                       </span>
                     </div>
+                    {s.pausedReason && <div className="mt-1 text-amber-200">Pausada: {s.pausedReason}</div>}
+                    {!s.targetId && s.frequency !== "DAILY" && <div className="mt-1 text-slate-500">Sem alvo: roda só a parte de código; o teste dinâmico fica pulado.</div>}
                   </li>
                 ))}
               </ul>
               <p className="mt-2 text-[11px] text-slate-500">Por entrega/PR: o portão completo roda sempre. Por release: checagem final depois do merge.</p>
 
-              <div className="label mb-2 mt-5">Alvos autorizados para teste dinâmico (DAST)</div>
-              {o.targets.length === 0 ? (
-                <p className="mb-2 text-xs text-slate-500">Nenhum alvo: o teste dinâmico semanal fica pulado. Só URLs desta lista são testadas, nunca sites de terceiros.</p>
-              ) : (
-                <ul className="mb-2 grid gap-1 text-xs">
-                  {o.targets.map((t) => (
-                    <li key={t.id} className="flex items-center gap-2">
-                      <code className="text-slate-200">{t.url}</code>
-                      {t.label && <span className="text-slate-500">{t.label}</span>}
-                      <span className="ml-auto">
-                        <RemoveTarget id={t.id} />
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <TargetForm repositoryId={o.repo.id} />
-
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/[0.06] pt-4">
-                <RunSecurityNow repositoryId={o.repo.id} />
-                <RunSecurityNow repositoryId={o.repo.id} release compact />
+                <RunTargetedScan targetId={o.currentTarget?.id ?? null} repositoryId={o.repo.id} label="Rodar checagem de segurança" />
+                {o.lastFinished && (
+                  <a className="btn-ghost" href={`/api/security/scans/${o.lastFinished.id}/report.pdf`}>
+                    Baixar relatório em PDF
+                  </a>
+                )}
+                <Link className="btn-ghost" href={`/seguranca/alvos?projeto=${o.repo.id}`}>
+                  Alvos
+                </Link>
               </div>
             </Card>
           ))}
@@ -248,8 +305,8 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
         ) : (
           <ul className="divide-y divide-white/[0.05] text-sm">
             {scans.map((s) => (
-              <li key={s.id}>
-                <Link href={`/seguranca/varreduras/${s.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-2.5 transition hover:bg-white/[0.03]">
+              <li key={s.id} className="flex items-center">
+                <Link href={`/seguranca/varreduras/${s.id}`} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-2.5 transition hover:bg-white/[0.03]">
                   <ScanStatusBadge s={s.status} />
                   <span className="text-slate-200">{scanKindLabel(s.kind)}</span>
                   <span className="text-xs text-slate-500">{s.trigger}</span>
@@ -257,9 +314,15 @@ export default async function SecurityPage({ searchParams }: { searchParams: SP 
                     {s.repository?.name}
                     {s.mission ? ` · ${s.mission.title}` : ""}
                   </span>
+                  {s.target && <span className="hidden max-w-[16rem] truncate font-mono text-[11px] text-slate-500 md:inline">{s.target.url}</span>}
                   {s.isSimulated && <SimBadge />}
                   <span className="text-xs tabular-nums text-slate-500">{formatSP(s.startedAt)}</span>
                 </Link>
+                {s.status !== "RUNNING" && (
+                  <a className="ml-2 text-xs text-cyan-300 hover:underline" href={`/api/security/scans/${s.id}/report.pdf`}>
+                    PDF
+                  </a>
+                )}
               </li>
             ))}
           </ul>

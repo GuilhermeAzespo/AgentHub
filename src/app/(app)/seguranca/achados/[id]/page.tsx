@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PHASE_LABEL, type PhaseKey } from "@/security/target";
 import { notFound } from "next/navigation";
 import { Avatar, Badge, Card, PageHeader, SectionTitle } from "@/components/ui";
 import { SeverityBadge, SimBadge, StatusBadge, scanKindLabel } from "@/components/security/bits";
@@ -55,6 +56,24 @@ export default async function FindingPage({ params }: { params: Promise<{ id: st
                 <code className="text-xs text-slate-200">{f.location}</code>
               </>
             )}
+            {f.targetHost && (
+              <>
+                <div className="label mb-1 mt-5">Alvo testado</div>
+                <p className="text-xs text-slate-300">
+                  {f.targetId ? (
+                    <Link className="font-mono text-cyan-300 hover:underline" href={`/seguranca/alvos/${f.targetId}`}>
+                      {f.targetHost}
+                    </Link>
+                  ) : (
+                    <code>{f.targetHost}</code>
+                  )}
+                  {f.targetPort ? <span className="font-mono">:{f.targetPort}</span> : null}
+                  {f.targetPath ? <span className="font-mono">{f.targetPath}</span> : null}
+                  {f.targetIp ? <span className="text-slate-500"> · IP {f.targetIp}</span> : null}
+                  {f.phase ? <span className="text-slate-500"> · fase: {PHASE_LABEL[f.phase as PhaseKey] ?? f.phase}</span> : null}
+                </p>
+              </>
+            )}
             {f.evidence && (
               <>
                 <div className="label mb-1 mt-5">Evidência (mascarada)</div>
@@ -71,6 +90,12 @@ export default async function FindingPage({ params }: { params: Promise<{ id: st
           <Card className="border-sky-400/20">
             <SectionTitle>Recomendação da Bia (Blue Team)</SectionTitle>
             <p className="whitespace-pre-wrap text-sm text-slate-300">{f.recommendation || "Aguardando a triagem da Bia."}</p>
+            {f.retestCriteria && (
+              <>
+                <div className="label mb-1 mt-4">Critério de reteste</div>
+                <p className="text-sm text-slate-300">{f.retestCriteria}</p>
+              </>
+            )}
             {f.triageNote && <p className="mt-3 text-xs text-slate-400">Triagem: {f.triageNote}</p>}
           </Card>
           <Card>

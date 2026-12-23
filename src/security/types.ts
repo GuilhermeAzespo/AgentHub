@@ -4,7 +4,7 @@
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 export type FindingStatus = "OPEN" | "IN_FIX" | "AWAITING_RETEST" | "FIXED" | "FALSE_POSITIVE" | "RISK_ACCEPTED";
 export type ScanKind = "GATE" | "MANUAL" | "DAILY" | "WEEKLY" | "MONTHLY" | "RELEASE";
-export type ScanStatus = "RUNNING" | "PASSED" | "BLOCKED" | "ERROR";
+export type ScanStatus = "RUNNING" | "PASSED" | "BLOCKED" | "ERROR" | "STOPPED";
 
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 export const SEVERITY_RANK: Record<Severity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
@@ -69,6 +69,10 @@ export interface RawFinding {
   recommendation?: string;
   /** chaves extras para a impressão digital (ex.: conteúdo normalizado da linha) */
   fpKey?: string;
+  /** evidência ligada ao alvo (testes dinâmicos) */
+  target?: { id: string; host: string; ip: string | null; port: number | null; path: string | null };
+  /** fase que encontrou (dns, tls_headers, surface, auth, ports, code...) */
+  phase?: string;
 }
 
 export type ToolRunStatus = "ran" | "unavailable" | "error" | "skipped" | "simulated";

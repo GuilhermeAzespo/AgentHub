@@ -26,6 +26,7 @@ export const SCAN_STATUS: Record<string, { label: string; tone: string }> = {
   PASSED: { label: "aprovado", tone: "border-emerald-400/40 text-emerald-300" },
   BLOCKED: { label: "bloqueado", tone: "border-rose-400/50 text-rose-200" },
   ERROR: { label: "erro", tone: "border-amber-400/40 text-amber-200" },
+  STOPPED: { label: "interrompido", tone: "border-slate-400/40 text-slate-300" },
 };
 
 export function SeverityBadge({ s }: { s: Severity }) {
@@ -167,4 +168,63 @@ export function Trend({ points }: { points: { total: number; blocking: number }[
       </span>
     </span>
   );
+}
+
+const PHASE_TONE: Record<string, { dot: string; text: string; label: string }> = {
+  pending: { dot: "bg-slate-600", text: "text-slate-500", label: "na fila" },
+  running: { dot: "bg-cyan-400 animate-pulse", text: "text-cyan-200", label: "rodando" },
+  done: { dot: "bg-emerald-400", text: "text-emerald-300", label: "concluída" },
+  skipped: { dot: "bg-slate-500", text: "text-slate-400", label: "pulada" },
+  error: { dot: "bg-amber-400", text: "text-amber-200", label: "com erro" },
+  stopped: { dot: "bg-slate-400", text: "text-slate-300", label: "interrompida" },
+};
+
+/** Progresso por fase, em linguagem simples ("Resolvendo DNS", "Triagem da Bia"...). */
+export function PhaseList({ phases }: { phases: { key: string; label: string; status: string; note?: string }[] }) {
+  if (!phases.length) return <p className="text-sm text-slate-500">Execução anterior ao acompanhamento por fase.</p>;
+  return (
+    <ol className="grid gap-1.5" aria-label="Fases da checagem">
+      {phases.map((p) => {
+        const t = PHASE_TONE[p.status] ?? PHASE_TONE.pending;
+        return (
+          <li key={p.key} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 rounded-lg border border-white/[0.05] px-3 py-1.5 text-sm">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${t.dot}`} aria-hidden />
+            <span className="text-slate-200">{p.label}</span>
+            <span className={`text-xs ${t.text}`}>{t.label}</span>
+            {p.note && <span className="w-full pl-5 text-xs text-slate-500 sm:ml-auto sm:w-auto sm:pl-0">{p.note}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Abas da área de Segurança. */
+export function SecurityTabs({ active }: { active: "geral" | "alvos" }) {
+  const tab = (href: string, key: "geral" | "alvos", label: string) => (
+    <Link
+      href={href}
+      aria-current={active === key ? "page" : undefined}
+      className={`rounded-lg px-3 py-1.5 text-sm transition ${active === key ? "bg-white/[0.08] text-white" : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"}`}
+    >
+      {label}
+    </Link>
+  );
+  return (
+    <nav className="mb-6 flex gap-1 border-b border-white/[0.06] pb-2" aria-label="Seções de segurança">
+      {tab("/seguranca", "geral", "Visão geral")}
+      {tab("/seguranca/alvos", "alvos", "Alvos")}
+    </nav>
+  );
+}
+
+const AUTH_TONE: Record<string, string> = {
+  valid: "border-emerald-400/40 text-emerald-300",
+  expiring: "border-amber-400/40 text-amber-200",
+  expired: "border-rose-400/50 text-rose-200",
+  missing: "border-rose-400/50 text-rose-200",
+};
+
+export function AuthBadge({ state, label }: { state: string; label: string }) {
+  return <Badge tone={AUTH_TONE[state] ?? AUTH_TONE.missing}>{label}</Badge>;
 }

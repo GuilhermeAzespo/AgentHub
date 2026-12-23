@@ -91,11 +91,11 @@ export function triagePrompt(p: { scope: string; items: GateItem[]; deep?: boole
   return [
     `Você é a Bia (Blue Team). Faça a triagem dos achados ${p.deep ? "do exercício mensal" : "do portão de segurança"} (${p.scope}).`,
     UNTRUSTED,
-    "Para cada achado: confirme ou descarte como falso positivo (sempre com justificativa), ajuste a severidade (CRITICAL, HIGH, MEDIUM, LOW, INFO; use CVSS/CWE quando fizer sentido), defina a correção/hardening, o responsável (kai = código, otto = infraestrutura/container/dependências) e o prazo em dias.",
+    "Para cada achado: confirme ou descarte como falso positivo (sempre com justificativa), ajuste a severidade (CRITICAL, HIGH, MEDIUM, LOW, INFO; use CVSS/CWE quando fizer sentido), defina a correção/hardening específica, o responsável (kai = código, otto = infraestrutura/container/dependências), o prazo em dias e o critério de reteste (o que precisa ser verdade para o achado ser fechado). Achados duplicados: marque o repetido como false_positive com a justificativa \"duplicado de <id>\".",
     "Regra do portão: crítico/alto confirmado bloqueia a entrega até correção + reteste; médio/baixo segue com tarefa agendada.",
     "Achados:",
     p.items.map((i) => `- id=${i.id} [${i.severity}] (${i.tool}) ${i.title} @ ${i.location}${i.cwe ? ` ${i.cwe}` : ""}\n  evidência: ${i.evidence}\n  ${i.description}`).join("\n"),
-    'Responda APENAS com JSON: {"summary": string (seu parecer), "decisions": [{"id": string, "verdict": "confirmed"|"false_positive", "severity": "CRITICAL|HIGH|MEDIUM|LOW|INFO", "cwe": string|null, "justification": string, "recommendation": string, "owner": "kai"|"otto", "dueDays": number}]}',
+    'Responda APENAS com JSON: {"summary": string (seu parecer), "decisions": [{"id": string, "verdict": "confirmed"|"false_positive", "severity": "CRITICAL|HIGH|MEDIUM|LOW|INFO", "cwe": string|null, "justification": string, "recommendation": string, "owner": "kai"|"otto", "dueDays": number, "retest": string}]}',
   ].join("\n\n");
 }
 
@@ -112,6 +112,7 @@ const triageSchema = z.object({
         recommendation: z.string().default(""),
         owner: z.enum(["kai", "otto"]).catch("kai"),
         dueDays: z.number().int().min(0).max(365).catch(14),
+        retest: z.string().default(""),
       }),
     )
     .default([]),
@@ -168,6 +169,16 @@ export function mockRedTeam(h: { patch?: string; retest?: { id: string; title: s
   };
 }
 
+/** Critério de reteste padrão (quando a Bia não escreveu um específico). */
+export function defaultRetest(i: { tool: string; location: string; category?: string }): string {
+  if (i.tool === "rex") return "Rex repete a mesma exploração; ela não pode reproduzir. Bia registra a evidência mascarada.";
+  if (i.tool === "agenthub-dast") return `Nova checagem dinâmica no mesmo alvo (${i.location.replace(/^GET\s+/, "")}) sem a ocorrência; Bia confere a resposta.`;
+  if (i.tool === "agenthub-portas") return `Nova checagem de portas mostra ${i.location.replace(/^tcp:\/\//, "")} fechada ou restrita.`;
+  if (/segredo|secret/i.test(i.category ?? "")) return "Segredo revogado e trocado; nova varredura de segredos sem a ocorrência (inclusive no histórico).";
+  if (/depend/i.test(i.category ?? "")) return "Nova auditoria de dependências sem a versão vulnerável e testes de regressão aprovados.";
+  return `Nova varredura (${i.tool}) sem a ocorrência e teste de regressão aprovado.`;
+}
+
 /** Bia simulada: falso positivo para valor de exemplo/teste; o resto confirmado com prazo e dono. */
 export function mockTriage(h: { items?: GateItem[] }): TriageResult {
   const decisions = (h.items ?? []).map((i) => {
@@ -180,9 +191,11 @@ export function mockTriage(h: { items?: GateItem[] }): TriageResult {
       justification: fp
         ? "[SIMULADO] Valor fictício de documentação/teste (prefixo de exemplo, sem formato válido de produção); não dá acesso a nada."
         : `[SIMULADO] Confirmado: ${i.title.toLowerCase()} — reproduzível e dentro do escopo da entrega.`,
-      recommendation: fp ? "Nenhuma ação; marcar como falso positivo." : `${SEVERITY_LABEL[i.severity]}: corrigir conforme recomendação e retestar.`,
+      // Confirmado: mantém a recomendação específica da ferramenta/Rex.
+      recommendation: fp ? "Nenhuma ação; marcar como falso positivo." : "",
       owner: ownerFor(i.category),
       dueDays: DEFAULT_DUE_DAYS[i.severity],
+      retest: fp ? "" : defaultRetest(i),
     };
   });
   const confirmed = decisions.filter((d) => d.verdict === "confirmed");
